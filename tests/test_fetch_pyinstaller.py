@@ -65,8 +65,9 @@ def pe(machine, salt=b""):
 X64, ARM64 = 0x8664, 0xAA64
 
 BASE_FILES = {
-    "setup.py": b"# setup\n",
+    # 6.x is built by hatchling: pyproject.toml + hatch_build.py, no setup.py.
     "pyproject.toml": b"[build-system]\n",
+    "hatch_build.py": b"# hatch build hook\n",
     "PyInstaller/__init__.py": b"__version__ = '6.22.3'\n",
     "bootloader/waf": b"#!/usr/bin/env python\n",
     "bootloader/wscript": b"# wscript\n",
@@ -87,6 +88,43 @@ def sdist(files=None, top=None, extra=()):
         for info, content in extra:
             tar.addfile(info, io.BytesIO(content) if content is not None else None)
     return buf.getvalue()
+
+
+def link(name, target, hard=False):
+    """A link member named ``<TOP>/name`` pointing at ``target`` (relative
+    to the link for a symlink, an archive path for a hard link)."""
+    info = tarfile.TarInfo("%s/%s" % (fp.TOP, name))
+    info.type = tarfile.LNKTYPE if hard else tarfile.SYMTYPE
+    info.linkname = target
+    info.mode = 0o755
+    return (info, None)
+
+
+def member(name, content=b"x", kind=tarfile.REGTYPE):
+    info = tarfile.TarInfo(name if name.startswith("/") else "%s/%s" % (fp.TOP, name))
+    info.type = kind
+    info.size = len(content) if kind == tarfile.REGTYPE else 0
+    return (info, content if kind == tarfile.REGTYPE else None)
+
+
+#: The three symlinks the real pyinstaller-6.22.3.tar.gz carries (seen in
+#: the pinned file, sha256 05eb2f56...), with the files they point at. The
+#: first is the member CI refused.
+REAL_LINKS = {
+    "news/README.txt": ("../doc/development/changelog-entries.rst",
+                        "doc/development/changelog-entries.rst"),
+    "tests/functional/data/appimage/AppIcon.svg": ("../../../../icons/icon-windowed.svg",
+                                                   "icons/icon-windowed.svg"),
+    "tests/functional/data/appimage/DirIcon.png": ("../splash/image.png",
+                                                   "tests/functional/data/splash/image.png"),
+}
+
+
+def real_layout_sdist():
+    files = dict(BASE_FILES)
+    for _name, (_target, resolved) in REAL_LINKS.items():
+        files[resolved] = ("content of %s\n" % resolved).encode()
+    return sdist(files, extra=[link(n, t) for n, (t, _r) in REAL_LINKS.items()])
 
 
 def damaged_sdist(at_header=False):
@@ -389,10 +427,20 @@ class MembersTest(_Base):
         files = {k: v for k, v in BASE_FILES.items() if not k.startswith("bootloader/")}
         self._refused(sdist(files), "lacks bootloader/waf, bootloader/wscript")
 
-    def test_missing_setup(self):
-        files = dict(BASE_FILES)
-        del files["setup.py"]
-        self._refused(sdist(files), "lacks setup.py")
+    def test_missing_build_files(self):
+        for rel in ("pyproject.toml", "hatch_build.py"):
+            files = dict(BASE_FILES)
+            del files[rel]
+            with self.subTest(rel=rel):
+                self._refused(sdist(files), "lacks %s" % re.escape(rel))
+
+    def test_setup_py_is_not_required(self):
+        # The real 6.22.3 sdist has none; requiring it failed the next run.
+        self.assertNotIn("setup.py", fp.REQUIRED)
+        self.assertNotIn("setup.py", BASE_FILES)
+        data = sdist()
+        self.fetch(_Server(data), data)
+        self.assertTrue(os.path.isdir(self.dest))
 
     def test_the_wrong_top_directory(self):
         self._refused(sdist(top="pyinstaller-6.0.0"), "unexpected path")
@@ -407,16 +455,165 @@ class MembersTest(_Base):
         info.size = 1
         self._refused(sdist(extra=[(info, b"x")]), "unsafe path")
 
-    def test_a_symlink_member(self):
-        info = tarfile.TarInfo(fp.TOP + "/bootloader/link")
-        info.type = tarfile.SYMTYPE
-        info.linkname = "/etc/passwd"
-        self._refused(sdist(extra=[(info, None)]), "not a plain file")
+    def test_a_symlink_to_an_absolute_path(self):
+        self._refused(sdist(extra=[link("bootloader/link", "/etc/passwd")]),
+                      "unsafe target '/etc/passwd'")
 
     def test_a_device_member(self):
-        info = tarfile.TarInfo(fp.TOP + "/dev")
-        info.type = tarfile.CHRTYPE
-        self._refused(sdist(extra=[(info, None)]), "not a plain file")
+        self._refused(sdist(extra=[member("dev", kind=tarfile.CHRTYPE)]),
+                      "not a plain file, directory or link")
+
+    def test_a_block_device_and_a_fifo(self):
+        for kind in (tarfile.BLKTYPE, tarfile.FIFOTYPE):
+            with self.subTest(kind=kind):
+                self._refused(sdist(extra=[member("odd", kind=kind)]),
+                              "not a plain file, directory or link")
+
+
+class LinkTest(_Base):
+    """Links: accepted only when they resolve to a regular file inside the
+    archive, and written out as copies, never as links."""
+
+    def _refused(self, data, pattern):
+        with self.assertRaisesRegex(fp.FetchError, pattern):
+            self.fetch(_Server(data), data)
+        self.assert_clean_failure()
+
+    def _links_on_disk(self):
+        return [os.path.join(b, n) for b, ds, fs in os.walk(self.dest)
+                for n in ds + fs if os.path.islink(os.path.join(b, n))]
+
+    def test_the_real_archives_links_are_accepted_as_copies(self):
+        data = real_layout_sdist()
+        self.fetch(_Server(data), data)
+        self.assertEqual(self._links_on_disk(), [])
+        for name, (_target, resolved) in REAL_LINKS.items():
+            with self.subTest(name=name):
+                path = os.path.join(self.dest, *name.split("/"))
+                self.assertTrue(os.path.isfile(path) and not os.path.islink(path))
+                with open(path, "rb") as fh:
+                    self.assertEqual(fh.read(), ("content of %s\n" % resolved).encode())
+        self.assertEqual(os.listdir(self.tmp), ["pyinstaller"])
+
+    def test_the_member_ci_refused(self):
+        # news/README.txt -> ../doc/development/changelog-entries.rst
+        files = dict(BASE_FILES, **{"doc/development/changelog-entries.rst": b"entries"})
+        data = sdist(files, extra=[link("news/README.txt",
+                                        "../doc/development/changelog-entries.rst")])
+        self.fetch(_Server(data), data)
+        with open(os.path.join(self.dest, "news", "README.txt"), "rb") as fh:
+            self.assertEqual(fh.read(), b"entries")
+
+    def test_a_hard_link_inside_the_archive(self):
+        data = sdist(extra=[link("copy.py", fp.TOP + "/PyInstaller/__init__.py", hard=True)])
+        self.fetch(_Server(data), data)
+        with open(os.path.join(self.dest, "copy.py"), "rb") as fh:
+            self.assertEqual(fh.read(), BASE_FILES["PyInstaller/__init__.py"])
+        self.assertEqual(self._links_on_disk(), [])
+
+    def test_a_link_is_copied_even_when_it_comes_before_its_target(self):
+        files = dict(BASE_FILES)
+        data = sdist(files, extra=[link("a/early", "../late.txt"), member("late.txt", b"late")])
+        self.fetch(_Server(data), data)
+        with open(os.path.join(self.dest, "a", "early"), "rb") as fh:
+            self.assertEqual(fh.read(), b"late")
+
+    def test_an_executable_target_stays_executable(self):
+        info, content = member("tool.sh", b"#!/bin/sh\n")
+        info.mode = 0o755
+        data = sdist(extra=[(info, content), link("tool-link", "tool.sh")])
+        self.fetch(_Server(data), data)
+        for name in ("tool.sh", "tool-link"):
+            mode = os.stat(os.path.join(self.dest, name)).st_mode
+            if os.name != "nt":
+                self.assertTrue(mode & 0o100, name)
+
+    # Refused ------------------------------------------------------------------
+
+    def test_an_absolute_hard_link(self):
+        self._refused(sdist(extra=[link("x", "/etc/passwd", hard=True)]), "unsafe target")
+
+    def test_a_hard_link_to_another_tree(self):
+        self._refused(sdist(extra=[link("x", "pyinstaller-0.0.1/setup.py", hard=True)]),
+                      "points outside the archive")
+
+    def test_a_relative_link_escaping_the_root(self):
+        for target in ("../../etc/passwd", "../" * 2 + "x", "bootloader/../../../x"):
+            with self.subTest(target=target):
+                self._refused(sdist(extra=[link("news/README.txt", target)]),
+                              "points outside the archive")
+
+    def test_a_link_to_the_root_itself(self):
+        self._refused(sdist(extra=[link("news/up", "..")]), "points outside the archive")
+
+    def test_a_windows_style_target(self):
+        for target in ("..\\..\\x", "C:/Windows/x", "C:x"):
+            with self.subTest(target=target):
+                self._refused(sdist(extra=[link("x", target)]), "unsafe target")
+
+    def test_an_empty_target(self):
+        self._refused(sdist(extra=[link("x", "")]), "unsafe target")
+
+    def test_a_link_to_a_missing_file(self):
+        self._refused(sdist(extra=[link("news/README.txt", "../doc/nope.rst")]),
+                      "points to 'doc/nope.rst', which is not in the archive")
+
+    def test_a_chain_to_a_file_is_accepted(self):
+        data = sdist(extra=[link("a", "b"), link("b", "c"), link("c", "setup.cfg"),
+                            member("setup.cfg", b"cfg")])
+        self.fetch(_Server(data), data)
+        with open(os.path.join(self.dest, "a"), "rb") as fh:
+            self.assertEqual(fh.read(), b"cfg")
+
+    def test_a_cycle(self):
+        self._refused(sdist(extra=[link("a", "b"), link("b", "a")]), "link cycle in archive")
+
+    def test_a_self_link(self):
+        self._refused(sdist(extra=[link("a", "a")]), "link cycle in archive")
+
+    def test_a_chain_longer_than_the_limit(self):
+        n = fp.MAX_LINK_HOPS + 1
+        chain = [link("l%d" % i, "l%d" % (i + 1)) for i in range(n)]
+        chain.append(member("l%d" % n, b"end"))
+        self._refused(sdist(extra=chain), "more than %d links" % fp.MAX_LINK_HOPS)
+
+    def test_a_link_to_a_directory(self):
+        # The way a link redirects later members: "bootloader" -> elsewhere.
+        files = dict(BASE_FILES)
+        data = sdist(files, extra=[member("realdir/", kind=tarfile.DIRTYPE),
+                                   link("dirlink", "realdir")])
+        self._refused(data, "points to a directory")
+
+    def test_a_member_written_through_a_link(self):
+        # Even when the link itself would be acceptable, nothing may be
+        # extracted *through* it.
+        data = sdist(extra=[link("sub", "PyInstaller/__init__.py"),
+                            member("sub/evil.py", b"evil")])
+        self._refused(data, "is inside .*sub.*, which is not a directory")
+
+    def test_a_member_under_a_regular_file(self):
+        self._refused(sdist(extra=[member("setup.cfg", b"x"), member("setup.cfg/y", b"y")]),
+                      "which is not a directory")
+
+    def test_a_file_replaced_by_a_link_of_the_same_name(self):
+        self._refused(sdist(extra=[link("PyInstaller/__init__.py", "/etc/passwd")]),
+                      "duplicate member")
+
+    def test_a_link_replaced_by_a_file_of_the_same_name(self):
+        data = sdist(extra=[link("x", "PyInstaller/__init__.py"), member("x", b"later")])
+        self._refused(data, "duplicate member")
+
+    def test_a_link_cannot_satisfy_a_required_file(self):
+        files = {k: v for k, v in BASE_FILES.items() if k != "bootloader/wscript"}
+        files["bootloader/wscript.real"] = b"# wscript"
+        data = sdist(files, extra=[link("bootloader/wscript", "wscript.real")])
+        self._refused(data, "lacks bootloader/wscript")
+
+    def test_no_link_or_extractall_in_the_tool(self):
+        code = _read("tools", "fetch_pyinstaller.py").split('"""', 2)[2]
+        self.assertNotIn("extractall", code)
+        self.assertNotIn("os.symlink", code)
+        self.assertNotIn("os.link(", code)
 
 
 # The bootloader built from it ---------------------------------------------------------

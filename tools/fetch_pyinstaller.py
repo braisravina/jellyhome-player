@@ -24,9 +24,12 @@ Now:
   of the right size with the wrong hash is not -- that is a different file.
 * **Checked before extraction.** Size, SHA-256, then every tar member: one
   ``pyinstaller-<version>/`` top directory, regular files and directories
-  only, no absolute or ``..`` paths, and the files the next steps need
-  (``bootloader/waf``, ``bootloader/wscript``, ``setup.py``,
-  ``PyInstaller/__init__.py``). Extraction goes to a private directory beside
+  and links only, no absolute or ``..`` paths, and the files the next steps
+  need (``bootloader/waf``, ``bootloader/wscript``, ``pyproject.toml``,
+  ``hatch_build.py``, ``PyInstaller/__init__.py``). A link is accepted only
+  if it resolves, inside the archive, to a regular file (see
+  ``check_members``), and it is written out as a copy of that file: no link
+  is ever created on disk, so nothing extracted can be redirected through one. Extraction goes to a private directory beside
   the destination, which is moved into place only when complete. The archive
   and the private directory are removed whether it worked or not.
 * **Provenance in the log and the tree.** The url, version and hash are
@@ -53,6 +56,7 @@ import hashlib
 import http.client
 import importlib.util
 import os
+import posixpath
 import shutil
 import sys
 import tarfile
@@ -75,8 +79,12 @@ SHA256 = "05eb2f5615503e72939a7224d68b4aff572c6b0438ee4a17d0a4b481f399362d"
 SIZE = 4437180
 
 TOP = "pyinstaller-%s" % VERSION
-REQUIRED = ("bootloader/waf", "bootloader/wscript", "setup.py",
-            "PyInstaller/__init__.py")
+#: Regular files the next steps need. 6.x builds with hatchling: there is no
+#: setup.py, and pyproject.toml + hatch_build.py are what `pip install` runs.
+REQUIRED = ("bootloader/waf", "bootloader/wscript", "pyproject.toml",
+            "hatch_build.py", "PyInstaller/__init__.py")
+#: How many links a link may pass through before it must reach a file.
+MAX_LINK_HOPS = 8
 PROVENANCE = "JELLYHOME-SOURCE.txt"
 
 #: waf's output directory and the PE machine type, per target.
@@ -174,26 +182,129 @@ def _remove(path):
         pass
 
 
+def _member_rel(name):
+    """``name`` relative to the top directory, or FetchError."""
+    if name.startswith("/") or "\\" in name or (len(name) > 1 and name[1] == ":"):
+        raise FetchError("unsafe path in archive: %r" % name)
+    parts = name.rstrip("/").split("/")
+    if parts[0] != TOP or any(p in ("", ".", "..") for p in parts):
+        raise FetchError("unexpected path in archive: %r" % name)
+    return "/".join(parts[1:])
+
+
+def _link_target(rel, m):
+    """Where link member ``m`` (at ``rel``) points, relative to the top
+    directory, or FetchError if that is outside it."""
+    target = m.linkname
+    if not target or target.startswith("/") or "\\" in target or \
+            (len(target) > 1 and target[1] == ":"):
+        raise FetchError("link %r has an unsafe target %r" % (m.name, target))
+    if m.issym():
+        # Relative to the link's own directory, as the OS would resolve it.
+        joined = posixpath.join(posixpath.dirname(rel), target)
+    else:
+        # A hard link names another member by its archive path.
+        if not target.startswith(TOP + "/"):
+            raise FetchError("hard link %r points outside the archive: %r"
+                             % (m.name, target))
+        joined = target[len(TOP) + 1:]
+    resolved = posixpath.normpath(joined)
+    if resolved == "." or resolved.startswith("../") or resolved == "..":
+        raise FetchError("link %r points outside the archive: %r"
+                         % (m.name, target))
+    return resolved
+
+
 def check_members(tar):
-    """Validate every member; return ``{relpath: TarInfo}`` of files."""
-    files = {}
+    """Validate every member before anything is written.
+
+    Returns ``(files, links, dirs)``: ``{relpath: TarInfo}`` of regular
+    files, ``{relpath: relpath_of_the_regular_file_it_resolves_to}`` of
+    links, and the set of directory entries.
+
+    Directories and regular files are accepted as before. Symbolic and hard
+    links are accepted only when the link, followed through any chain of
+    other links in the archive (at most MAX_LINK_HOPS, no cycles), ends at a
+    regular file of this archive inside the top directory. A link to a
+    directory is refused, and so is any member whose path runs through a
+    link, so no link can redirect where another member lands. Everything
+    else (devices, FIFOs, unknown types) is refused."""
+    files, links, dirs = {}, {}, set()
     for m in tar.getmembers():
-        name = m.name
-        if name.startswith("/") or "\\" in name or (len(name) > 1 and name[1] == ":"):
-            raise FetchError("unsafe path in archive: %r" % name)
-        parts = name.rstrip("/").split("/")
-        if parts[0] != TOP or any(p in ("", ".", "..") for p in parts):
-            raise FetchError("unexpected path in archive: %r" % name)
-        if not (m.isfile() or m.isdir()):
-            raise FetchError("archive member is not a plain file or "
-                             "directory: %r" % name)
-        if m.isfile():
-            files["/".join(parts[1:])] = m
+        rel = _member_rel(m.name)
+        if rel in files or rel in links or (rel in dirs and not m.isdir()):
+            # A second member of the same name would replace the first --
+            # a file swapped for a link, or the reverse -- after the check.
+            raise FetchError("duplicate member in archive: %r" % m.name)
+        if m.isdir():
+            dirs.add(rel)
+        elif m.isfile():
+            files[rel] = m
+        elif m.issym() or m.islnk():
+            links[rel] = m
+        else:
+            raise FetchError("archive member is not a plain file, directory "
+                             "or link: %r" % m.name)
+    for rel in list(files) + list(links):
+        parent = posixpath.dirname(rel)
+        while parent:
+            if parent in links or parent in files:
+                raise FetchError("member %r is inside %r, which is not a "
+                                 "directory" % (TOP + "/" + rel, TOP + "/" + parent))
+            parent = posixpath.dirname(parent)
+    resolved = {}
+    for rel, m in links.items():
+        seen, cur, member = [rel], rel, m
+        for _hop in range(MAX_LINK_HOPS):
+            cur = _link_target(cur, member)
+            if cur in files:
+                break
+            if cur in seen:
+                raise FetchError("link cycle in archive: %s"
+                                 % " -> ".join(seen + [cur]))
+            if cur in links:
+                seen.append(cur)
+                member = links[cur]
+                continue
+            if cur in dirs:
+                raise FetchError("link %r points to a directory (%r); only "
+                                 "links to files are accepted" % (m.name, cur))
+            raise FetchError("link %r points to %r, which is not in the "
+                             "archive" % (m.name, cur))
+        else:
+            raise FetchError("link %r passes through more than %d links"
+                             % (m.name, MAX_LINK_HOPS))
+        resolved[rel] = cur
     missing = [r for r in REQUIRED if r not in files]
     if missing:
         raise FetchError("archive lacks %s; it is not the PyInstaller source "
                          "these steps need" % ", ".join(missing))
-    return files
+    return files, resolved, dirs
+
+
+def _extract(tar, files, links, dirs, root):
+    """Write the checked members under ``root``: regular files from the
+    archive, then each link as a copy of the file it resolves to. Never
+    creates a link and never writes through one, so every path written is
+    ``root`` joined with a name check_members accepted."""
+    for rel in sorted(dirs):
+        os.makedirs(os.path.join(root, *rel.split("/")) if rel else root,
+                    exist_ok=True)
+    for rel, m in files.items():
+        path = os.path.join(root, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        src = tar.extractfile(m)
+        assert src is not None  # a regular file always has data
+        with src, open(path, "xb") as out:
+            shutil.copyfileobj(src, out, 1 << 20)
+        os.chmod(path, 0o755 if m.mode & 0o111 else 0o644)
+    for rel, target in links.items():
+        path = os.path.join(root, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(os.path.join(root, *target.split("/")), "rb") as src, \
+                open(path, "xb") as out:
+            shutil.copyfileobj(src, out, 1 << 20)
+        os.chmod(path, 0o755 if files[target].mode & 0o111 else 0o644)
 
 
 def _prebuilt_hashes(tar, files):
@@ -226,12 +337,9 @@ def fetch(dest, opener: Callable = urllib.request.urlopen,
         log("sha256 %s verified (%d bytes)" % (sha256, size))
         try:
             with tarfile.open(archive, "r:gz") as tar:
-                files = check_members(tar)
+                files, links, dirs = check_members(tar)
                 prebuilt = _prebuilt_hashes(tar, files)
-                try:
-                    tar.extractall(staging, filter="data")
-                except TypeError:  # Python < 3.12; members are checked above
-                    tar.extractall(staging)
+                _extract(tar, files, links, dirs, os.path.join(staging, TOP))
         # zlib.error: tarfile wraps a damaged deflate stream met while reading
         # a header, but not one met while skipping over a member's data.
         except (tarfile.TarError, EOFError, OSError, zlib.error) as err:
