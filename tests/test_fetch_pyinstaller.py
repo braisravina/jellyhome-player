@@ -21,6 +21,7 @@ import hashlib
 import importlib.util
 import io
 import os
+import random
 import re
 import shutil
 import struct
@@ -30,6 +31,7 @@ import tarfile
 import tempfile
 import unittest
 import urllib.error
+import zlib
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -85,6 +87,33 @@ def sdist(files=None, top=None, extra=()):
         for info, content in extra:
             tar.addfile(info, io.BytesIO(content) if content is not None else None)
     return buf.getvalue()
+
+
+def damaged_sdist(at_header=False):
+    """A gzip tar whose deflate stream turns invalid part-way through.
+
+    The stream is a valid prefix (raw deflate, ended on a full flush so the
+    next block starts byte-aligned) followed by 0xFF bytes, which open a block
+    of the reserved type 3: every zlib reports "invalid block type" there.
+
+    Where it breaks decides who sees it. ``at_header`` breaks it close to the
+    first header, so tarfile meets it while reading that header and wraps it
+    in ReadError. Otherwise it breaks half-way through a 1 MiB incompressible
+    member -- far past gzip's read-ahead -- so tarfile meets it while
+    seeking over that member's data, where it does NOT wrap it, and plain
+    zlib.error comes out. The member is seeded, not random per run."""
+    raw = io.BytesIO()
+    big = random.Random(20261128).randbytes(1 << 20)
+    with tarfile.open(fileobj=raw, mode="w") as tar:
+        for n, rel in enumerate(fp.REQUIRED):
+            body = big if n == 0 else b"x" * 100
+            info = tarfile.TarInfo("%s/%s" % (fp.TOP, rel))
+            info.size = len(body)
+            tar.addfile(info, io.BytesIO(body))
+    cut = 1024 if at_header else 512 + (1 << 19)
+    deflate = zlib.compressobj(9, zlib.DEFLATED, -15)
+    stream = deflate.compress(raw.getvalue()[:cut]) + deflate.flush(zlib.Z_FULL_FLUSH)
+    return b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff" + stream + b"\xff" * 64
 
 
 class _Response(io.BytesIO):
@@ -320,6 +349,36 @@ class ContentTest(_Base):
         self.assert_clean_failure()
 
 
+class DamagedStreamTest(_Base):
+    """A deflate error is a corrupt archive, reported as FetchError with the
+    zlib error kept as its cause, and nothing is left behind. (It can only be
+    reached with an archive matching the pinned SHA-256, so these pin the
+    fixture's own hash.)"""
+
+    def test_inside_member_data_where_tarfile_does_not_wrap_it(self):
+        data = damaged_sdist()
+        with self.assertRaisesRegex(fp.FetchError,
+                                    "cannot read .* as a gzip tar: .*invalid block type") as cm:
+            self.fetch(_Server(data), data)
+        self.assertIsInstance(cm.exception.__cause__, zlib.error)
+        self.assert_clean_failure()
+
+    def test_at_a_header_where_tarfile_wraps_it(self):
+        data = damaged_sdist(at_header=True)
+        with self.assertRaisesRegex(fp.FetchError, "invalid block type") as cm:
+            self.fetch(_Server(data), data)
+        self.assertIsInstance(cm.exception.__cause__, tarfile.ReadError)
+        self.assert_clean_failure()
+
+    def test_it_is_not_retried(self):
+        data = damaged_sdist()
+        server = _Server(data)
+        with self.assertRaises(fp.FetchError):
+            self.fetch(server, data)
+        self.assertEqual(len(server.calls), 1)
+        self.assertEqual(self.sleeps, [])
+
+
 class MembersTest(_Base):
     def _refused(self, data, pattern):
         with self.assertRaisesRegex(fp.FetchError, pattern):
@@ -528,6 +587,34 @@ def _step_run(job, step):
             break
         lines.append(line.strip())
     return [ln for ln in lines if ln]
+
+
+class DevelopmentDocTest(unittest.TestCase):
+    """The manual steps are pasted into an interactive Git Bash, where a bare
+    `set -e` would stay set and close the window at the next failing command.
+    So fail-fast lives in a subshell there; CI keeps its own."""
+
+    def _snippet(self):
+        doc = _read("docs", "development.md")
+        start = doc.index("build the PyInstaller bootloader from source")
+        block = doc[doc.index("```bash\n", start) + len("```bash\n"):]
+        return block[:block.index("```")]
+
+    def test_fail_fast_is_confined_to_a_subshell(self):
+        lines = [ln.strip() for ln in self._snippet().splitlines() if ln.strip()]
+        self.assertEqual(lines[0], "(")
+        self.assertEqual(lines[1], "set -euo pipefail")
+        self.assertEqual(lines[-1], ")")
+        self.assertEqual(sum(ln == "set -euo pipefail" for ln in lines), 1)
+
+    def test_it_runs_the_same_checked_sequence_as_ci(self):
+        lines = [ln.strip() for ln in self._snippet().splitlines() if ln.strip()]
+        self.assertEqual(lines[2:-1], _step_run("build-win64", "PyInstaller Bootloader")[1:])
+
+    def test_ci_keeps_fail_fast(self):
+        for job in WorkflowTest.JOBS:
+            self.assertEqual(_step_run(job, "PyInstaller Bootloader")[0],
+                             "set -euo pipefail")
 
 
 class WorkflowTest(unittest.TestCase):

@@ -75,15 +75,20 @@ builds without complaint and produces the wrong client; `tools/check_win_arch.py
    [packaging.md](packaging.md) section 1.
 6. In Git Bash, build the PyInstaller bootloader from source:
    ```bash
-   set -euo pipefail
-   ./gen_pkg.sh --get-pyinstaller
-   cd pyinstaller/bootloader
-   python ./waf distclean all
-   cd ../..
-   python tools/fetch_pyinstaller.py check-built pyinstaller --arch x64
-   pip install ./pyinstaller
-   python tools/fetch_pyinstaller.py check-installed pyinstaller --arch x64
+   (
+     set -euo pipefail
+     ./gen_pkg.sh --get-pyinstaller
+     cd pyinstaller/bootloader
+     python ./waf distclean all
+     cd ../..
+     python tools/fetch_pyinstaller.py check-built pyinstaller --arch x64
+     pip install ./pyinstaller
+     python tools/fetch_pyinstaller.py check-installed pyinstaller --arch x64
+   )
    ```
+   The parentheses run it in a subshell, so the first failing command stops the sequence
+   without `set -e` staying on in your shell (where it would close the window at the next
+   error) and without leaving you in another directory.
    `--get-pyinstaller` downloads the PyInstaller sdist pinned in `tools/fetch_pyinstaller.py`
    (version, PyPI url, SHA-256 and size) and checks it before extracting it into
    `pyinstaller/`, which must not already exist. The two checks confirm the bootloader was

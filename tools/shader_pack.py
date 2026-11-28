@@ -48,6 +48,7 @@ import stat
 import sys
 import tempfile
 import zipfile
+import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PIN_SOURCE = os.path.join(ROOT, "linux", "build-deb.sh")
@@ -168,16 +169,18 @@ def verify_archive(archive, want_tree):
     except (zipfile.BadZipFile, OSError) as e:
         raise VerificationError("%s is not a readable zip archive (%s); a "
                                 "failed download saves an error page or "
-                                "nothing" % (archive, e))
+                                "nothing" % (archive, e)) from e
     with zf:
         members = _safe_members(zf)
         data = {}
         for rel, info in members.items():
+            # zlib.error is what a damaged deflate stream raises, and zipfile
+            # lets it through unwrapped; it is a corrupt archive like the rest.
             try:
                 content = zf.read(info)
-            except (zipfile.BadZipFile, OSError, EOFError) as e:
+            except (zipfile.BadZipFile, OSError, EOFError, zlib.error) as e:
                 raise VerificationError("corrupt entry %r: %s"
-                                        % (info.filename, e))
+                                        % (info.filename, e)) from e
             if len(content) != info.file_size:
                 raise VerificationError("entry %r is truncated" % info.filename)
             data[rel] = content

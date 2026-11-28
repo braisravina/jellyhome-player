@@ -27,7 +27,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import struct
 import zipfile
+import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOL = os.path.join(ROOT, "tools", "shader_pack.py")
@@ -81,6 +83,29 @@ def _zip(path, files, top=TOP, dirs=True, extra=()):
         for info, content in extra:
             zf.writestr(info, content)
     return path
+
+
+def _stored_zip(files, top=TOP):
+    """A zip of ``files`` with no compression, as bytes."""
+    import io
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+        for rel, content in files.items():
+            zf.writestr("%s/%s" % (top, rel), content)
+    return bytearray(buf.getvalue())
+
+
+def _bad_deflate_zip(top=TOP):
+    """A zip whose one entry claims deflate but holds bytes no inflater
+    accepts: 0xFF opens a block of the reserved type 3, so every zlib reports
+    "invalid block type" on its first block. Built by storing the bytes and
+    then switching the method field to 8 in both headers, which leaves the
+    sizes and the CRC consistent: the only thing wrong is the stream."""
+    data = _stored_zip({"README.md": b"\xff" * 64}, top)
+    struct.pack_into("<H", data, data.index(b"PK\x03\x04") + 8, 8)
+    struct.pack_into("<H", data, data.index(b"PK\x01\x02") + 10, 8)
+    return bytes(data)
 
 
 def _deb_tree_hash(base):
@@ -228,12 +253,19 @@ class ArchiveRejectionTest(_Tmp):
         dest = self.path("dest")
         _write_tree(dest, {"keep.txt": b"previous"})
         before = sorted(os.listdir(self.tmp))
-        with self.assertRaisesRegex(sp.VerificationError, pattern):
+        with self.assertRaisesRegex(sp.VerificationError, pattern) as cm:
             sp.install(archive, dest, self.want)
         # Nothing was extracted: the destination is as it was and no staging
         # directory is left beside it.
         self.assertEqual(os.listdir(dest), ["keep.txt"])
         self.assertEqual(sorted(os.listdir(self.tmp)), before)
+        return cm.exception
+
+    def _write(self, name, data):
+        path = self.path(name)
+        with open(path, "wb") as fh:
+            fh.write(bytes(data))
+        return path
 
     def test_modified_content(self):
         files = dict(FIXTURE, **{"shaders/z.glsl": b"// changed\n"})
@@ -263,15 +295,40 @@ class ArchiveRejectionTest(_Tmp):
         self._refused(bad, "not a readable zip|corrupt|truncated")
 
     def test_flipped_bytes_inside_an_entry(self):
-        good = _zip(self.path("g.zip"), {"big.bin": os.urandom(4096) * 4},
-                    top=TOP)
-        with open(good, "rb") as fh:
-            data = bytearray(fh.read())
-        data[200] ^= 0xFF
-        bad = self.path("f.zip")
-        with open(bad, "wb") as fh:
-            fh.write(bytes(data))
-        self._refused(bad, "corrupt|pinned hash|not a readable zip")
+        # Stored, so the flipped byte reaches the CRC check unchanged: the
+        # same failure on every run and every zlib, unlike a flip inside a
+        # compressed stream, whose effect depends on where it lands.
+        content = b"stored entry content " * 8
+        data = _stored_zip(dict(FIXTURE, **{"README.md": content}))
+        data[data.index(content) + 5] ^= 0xFF
+        err = self._refused(self._write("f.zip", data), "corrupt entry .*README.md")
+        self.assertIsInstance(err.__cause__, zipfile.BadZipFile)
+
+    def test_a_damaged_deflate_stream(self):
+        # zipfile does not wrap zlib.error. Before it was caught, this one
+        # escaped as a traceback instead of a verification failure.
+        err = self._refused(self._write("z.zip", _bad_deflate_zip()),
+                            "corrupt entry .*README.md.*invalid block type")
+        self.assertIsInstance(err.__cause__, zlib.error)
+
+    def test_a_damaged_deflate_stream_leaves_a_valid_pack_untouched(self):
+        dest = self.path("default_shader_pack")
+        sp.install(_zip(self.path("ok.zip"), FIXTURE), dest, self.want)
+        before = sorted(os.listdir(self.tmp))
+        with self.assertRaises(sp.VerificationError):
+            sp.install(self._write("z.zip", _bad_deflate_zip()), dest, self.want)
+        self.assertEqual(sp.tree_sha256_of_dir(dest), self.want)
+        self.assertEqual(sorted(os.listdir(self.tmp)), before + ["z.zip"])
+
+    def test_the_cli_reports_a_damaged_stream_as_a_failure(self):
+        r = subprocess.run([sys.executable, "-I", TOOL, "install",
+                            self._write("z.zip", _bad_deflate_zip()),
+                            self.path("dest")],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("error: corrupt entry", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertFalse(os.path.exists(self.path("dest")))
 
     def test_an_error_page_instead_of_an_archive(self):
         bad = self.path("e.zip")

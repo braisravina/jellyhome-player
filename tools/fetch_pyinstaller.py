@@ -60,6 +60,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import zlib
 from typing import Callable, Optional
 
 #: Pinned. Bump all four together, from pypi.org/pypi/pyinstaller/<v>/json
@@ -231,8 +232,11 @@ def fetch(dest, opener: Callable = urllib.request.urlopen,
                     tar.extractall(staging, filter="data")
                 except TypeError:  # Python < 3.12; members are checked above
                     tar.extractall(staging)
-        except (tarfile.TarError, EOFError, OSError) as err:
-            raise FetchError("cannot read %s as a gzip tar: %s" % (archive, err))
+        # zlib.error: tarfile wraps a damaged deflate stream met while reading
+        # a header, but not one met while skipping over a member's data.
+        except (tarfile.TarError, EOFError, OSError, zlib.error) as err:
+            raise FetchError("cannot read %s as a gzip tar: %s"
+                             % (archive, err)) from err
         tree = os.path.join(staging, TOP)
         for rel in REQUIRED:
             if not os.path.isfile(os.path.join(tree, *rel.split("/"))):
