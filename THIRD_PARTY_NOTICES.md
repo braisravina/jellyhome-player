@@ -76,9 +76,9 @@ The GPL requires that a recipient be able to replace the LGPL libraries: they ar
   built with it under other terms; the application itself remains GPL-3.0-or-later.
 * **Shader pack** ([iwalton3/default-shader-pack](https://github.com/iwalton3/default-shader-pack)): a collection of
   third-party mpv shaders under several licences; its own `LICENSE.md` lists them and is installed with it
-  (`shader-pack-LICENSE.md` in the `.deb`). The `.deb` build pins a release tag and the hash of its contents
-  (`linux/build-deb.sh`); the other platforms still take the latest release at build time, so **verify** that file for
-  each of those releases.
+  (`shader-pack-LICENSE.md` in the `.deb`; inside `default_shader_pack/` on the other platforms). Every build pins
+  the same release tag and the hash of its contents (`linux/build-deb.sh`, read by `tools/shader_pack.py` for the
+  Windows, macOS and Flatpak builds), so that one `LICENSE.md`, of the pinned release, is the file to review.
 * **`trickplay-osc.lua`** is adapted from mpv's on-screen controller (LGPL-2.1-or-later), patches marked in the file;
   **`thumbfast.lua`** answers the thumbfast message interface (thumbfast is by po5, MPL-2.0); the file carries no third-party
   header, so **verify** whether any of it was copied from thumbfast and, if so, add that notice;

@@ -307,7 +307,13 @@ requires the `build` package (`pip install build`); `pip install .[all]` and
 
 `gen_pkg.sh` also fetches `jellyfin_mpv_shim/default_shader_pack/` from the
 [`iwalton3/default-shader-pack`](https://github.com/iwalton3/default-shader-pack) GitHub
-release; that directory is not in git (see `.gitignore`).
+release; that directory is not in git (see `.gitignore`). It takes the release pinned in
+`linux/build-deb.sh` (`PINNED_SHADER_PACK_TAG` and `PINNED_SHADER_PACK_TREE_SHA256`), never
+"latest", through `tools/shader_pack.py`: the archive's entries are hashed before anything is
+extracted, an existing copy is kept only if it is exactly the pinned tree, and any mismatch or
+failed download stops the script with nothing else tried. The tree hash rather than the zip's own
+hash is the identity, because GitHub generates those archives on request and does not promise
+stable bytes.
 
 ## 6. macOS
 

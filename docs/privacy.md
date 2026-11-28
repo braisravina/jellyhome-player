@@ -36,7 +36,7 @@ list "Servers on your network". Seen in a launched local test build (the log rea
 itself was not captured. Replies are unauthenticated, so they are only offered as addresses to pick -- nothing is
 selected or signed into automatically. It does not leave the LAN broadcast domain and involves no outside service.
 
-Build-time only (not the running app): `gen_pkg.sh` downloads the shader pack from
+Build-time only (not the running app): `gen_pkg.sh` downloads the pinned shader pack release from
 `github.com/iwalton3/default-shader-pack` and pyinstaller's release; CI downloads runners' tools. These
 happen when *you build*, not when users run the app. Operating-system or package-manager traffic
 (Windows Update, Flatpak remotes, pip) is not initiated by this application.

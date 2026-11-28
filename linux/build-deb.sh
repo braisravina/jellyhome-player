@@ -31,6 +31,8 @@
 set -euo pipefail
 
 #: The shader pack release this package is built with. Bump both together, after looking at the release.
+#: This is the one pin for every target: tools/shader_pack.py reads these two lines for gen_pkg.sh (Windows, macOS,
+#: Flatpak), and tests/test_shader_pack_pin.py checks both builds agree.
 PINNED_SHADER_PACK_TAG="v3.0.0"
 PINNED_SHADER_PACK_TREE_SHA256="e950d3833a25045a37af18bc2c445c03d79bd4a7eb1189be4835206603991224"
 PLACEHOLDER_MAINTAINER="JellyHome Player contributors <braisravina@users.noreply.github.com>"

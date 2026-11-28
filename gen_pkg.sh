@@ -3,7 +3,7 @@
 # - Checks the current version
 # - Verifies all versions match and are newer
 # - Downloads/updates web client
-# - Download/updates default-shader-pack
+# - Downloads the pinned default-shader-pack (see tools/shader_pack.py)
 # - Generates locales
 # - Builds the python package
 
@@ -148,7 +148,7 @@ elif [[ "$1" == "--gen-fingerprint" ]]
 then
     (
         get_resource_version pyinstaller/pyinstaller
-        get_resource_version iwalton3/default-shader-pack
+        find_python > /dev/null && "$PYTHON" tools/shader_pack.py pin | cut -d ' ' -f 1
     ) | tee az-cache-fingerprint.list
     exit 0
 fi
@@ -218,34 +218,36 @@ then
         echo "Warning: could not regenerate the language index."
 fi
 
-# Download default-shader-pack
-update_shader_pack="no"
-if [[ ! -e "jellyfin_mpv_shim/default_shader_pack" ]]
+# Download default-shader-pack: the release pinned in linux/build-deb.sh, never
+# "latest". tools/shader_pack.py holds the identity check. An existing copy is
+# kept only if it is exactly the pinned tree; anything else -- an older or newer
+# release from a previous build, a partial copy, a local edit -- is replaced.
+# The archive is verified before anything is extracted, so a corrupt or changed
+# download (or AZ_CACHE entry) stops the build here rather than shipping.
+find_python || exit 1
+sp_pin=$("$PYTHON" tools/shader_pack.py pin) || exit 1
+sp_version=${sp_pin%% *}
+if [[ -e "jellyfin_mpv_shim/default_shader_pack" ]] && \
+    "$PYTHON" tools/shader_pack.py check jellyfin_mpv_shim/default_shader_pack
 then
-    update_shader_pack="yes"
-elif [[ -e ".last_sp_version" ]]
-then
-    if [[ "$(get_resource_version iwalton3/default-shader-pack)" != "$(cat .last_sp_version)" ]]
+    echo "Using the existing shader pack $sp_version."
+else
+    echo "Downloading shaders ($sp_version)..."
+    sp_url=$("$PYTHON" tools/shader_pack.py url) || exit 1
+    rm -f sp-release.zip
+    download_compat sp-release.zip "$sp_url" "sp"
+    if ! "$PYTHON" tools/shader_pack.py install sp-release.zip jellyfin_mpv_shim/default_shader_pack
     then
-        update_shader_pack="yes"
+        rm -f sp-release.zip
+        echo "Error: could not install shader pack $sp_version from $sp_url." >&2
+        echo "Nothing else is tried: the pin lives in linux/build-deb.sh." >&2
+        if [[ "$AZ_CACHE" != "" ]]
+        then
+            echo "If the archive came from AZ_CACHE, delete $AZ_CACHE/sp and retry." >&2
+        fi
+        exit 1
     fi
-fi
-
-if [[ "$update_shader_pack" == "yes" ]]
-then
-    echo "Downloading shaders..."
-    sp_version=$(get_resource_version iwalton3/default-shader-pack)
-    download_compat release.zip "https://github.com/iwalton3/default-shader-pack/archive/$sp_version.zip" "sp"
-    rm -r jellyfin_mpv_shim/default_shader_pack 2> /dev/null
-    (
-        mkdir default_shader_pack
-        cd default_shader_pack
-        unzip ../release.zip > /dev/null && rm ../release.zip
-        mv default-shader-pack-*/* ./
-        rm -r default-shader-pack-*
-    )
-    mv default_shader_pack jellyfin_mpv_shim/
-    echo "$sp_version" > .last_sp_version
+    rm -f sp-release.zip
 fi
 
 # Generate package

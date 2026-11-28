@@ -38,7 +38,8 @@ override `DEB_ALLOW_DIRTY=1` (below). `DEB_STOP_AFTER_STAGING=<dir>` exists for 
 
 * **Shader pack.** Pinned in the script to a release tag *and* the SHA-256 of its extracted tree; the build fails if
   the download differs. To move to another release, look at it, then change `PINNED_SHADER_PACK_TAG` and
-  `PINNED_SHADER_PACK_TREE_SHA256` together (the script prints the hash it computed when they disagree).
+  `PINNED_SHADER_PACK_TREE_SHA256` together (the script prints the hash it computed when they disagree). The
+  Windows, macOS and Flatpak builds read the same two lines through `tools/shader_pack.py`, so this is the only pin.
 * **Python libraries.** Installed with `pip install --require-hashes --no-deps --target`; a different file fails the
   build. The hashes are trust-on-first-use from PyPI (taken 2026-11-05), not a publisher signature.
 * **Maintainer.** The default `Maintainer:` is a placeholder and the build says so. A release build sets
