@@ -114,8 +114,19 @@ jobs:
         python tools/check_win_raqm.py --require-bundled
       shell: bash
     - name: PyInstaller Bootloader
+      # Pinned sdist, verified before extraction (tools/fetch_pyinstaller.py).
+      # One command per line under `set -euo pipefail`, so a failed download,
+      # check, extraction, build or install stops here rather than in a later
+      # step, and the bootloader is checked as built and as installed.
       run: |
-        ./gen_pkg.sh --get-pyinstaller; cd pyinstaller/bootloader; python ./waf distclean all; cd ..; pip install .
+        set -euo pipefail
+        ./gen_pkg.sh --get-pyinstaller
+        cd pyinstaller/bootloader
+        python ./waf distclean all
+        cd ../..
+        python tools/fetch_pyinstaller.py check-built pyinstaller --arch x64
+        pip install ./pyinstaller
+        python tools/fetch_pyinstaller.py check-installed pyinstaller --arch x64
       shell: bash
     - name: Main Build
       run: |
@@ -208,8 +219,19 @@ jobs:
         python tools/check_win_raqm.py --require-bundled
       shell: bash
     - name: PyInstaller Bootloader
+      # Pinned sdist, verified before extraction (tools/fetch_pyinstaller.py).
+      # One command per line under `set -euo pipefail`, so a failed download,
+      # check, extraction, build or install stops here rather than in a later
+      # step, and the bootloader is checked as built and as installed.
       run: |
-        ./gen_pkg.sh --get-pyinstaller; cd pyinstaller/bootloader; python ./waf distclean all; cd ..; pip install .
+        set -euo pipefail
+        ./gen_pkg.sh --get-pyinstaller
+        cd pyinstaller/bootloader
+        python ./waf distclean all
+        cd ../..
+        python tools/fetch_pyinstaller.py check-built pyinstaller --arch x64
+        pip install ./pyinstaller
+        python tools/fetch_pyinstaller.py check-installed pyinstaller --arch x64
       shell: bash
     - name: Main Build
       run: |
@@ -318,12 +340,16 @@ jobs:
       # otherwise infer the target from PROCESSOR_ARCHITECTURE and pick a C
       # compiler by search order, and either one guessing wrong produces an
       # x64 bootloader filed under the ARM64 name rather than an error.
+      # Pinned and checked as in the x86 jobs; see build-win64.
       run: |
+        set -euo pipefail
         ./gen_pkg.sh --get-pyinstaller
         cd pyinstaller/bootloader
         python ./waf --target-arch=64bit-arm --check-c-compiler=msvc distclean all
-        cd ..
-        pip install .
+        cd ../..
+        python tools/fetch_pyinstaller.py check-built pyinstaller --arch arm64
+        pip install ./pyinstaller
+        python tools/fetch_pyinstaller.py check-installed pyinstaller --arch arm64
       shell: bash
     - name: Main Build
       run: |

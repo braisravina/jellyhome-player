@@ -1,0 +1,594 @@
+"""The Windows jobs' PyInstaller source: pinned, verified, and fail-fast.
+
+Everything here runs offline. HTTP is a fake ``opener`` handed to the
+download function (and the real ``urlopen`` is made to fail the test if
+anything reaches it); archives are small synthetic sdists built in temporary
+directories; the bootloaders are minimal PE headers of the right machine type.
+"""
+
+# Run as a script, this is what puts the repo root on sys.path -- without
+# it `jellyfin_mpv_shim` resolves to whatever is pip-installed. A no-op
+# under `discover`; tests/test_module_paths.py is the guard.
+if __name__ == "__main__":
+    import os
+    import sys
+
+    sys.path.insert(0, os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__))))
+
+import email.message
+import hashlib
+import importlib.util
+import io
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+import urllib.error
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TOOL = os.path.join(ROOT, "tools", "fetch_pyinstaller.py")
+BASH = shutil.which("bash")
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("fetch_pyinstaller", TOOL)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+fp = _load()
+
+
+def _read(*parts):
+    with open(os.path.join(ROOT, *parts), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def pe(machine, salt=b""):
+    """A minimal PE image check_win_arch can read."""
+    head = bytearray(0x40)
+    head[:2] = b"MZ"
+    struct.pack_into("<I", head, 0x3C, 0x40)
+    return bytes(head) + b"PE\0\0" + struct.pack("<H", machine) + b"\0" * 18 + salt
+
+
+X64, ARM64 = 0x8664, 0xAA64
+
+BASE_FILES = {
+    "setup.py": b"# setup\n",
+    "pyproject.toml": b"[build-system]\n",
+    "PyInstaller/__init__.py": b"__version__ = '6.22.3'\n",
+    "bootloader/waf": b"#!/usr/bin/env python\n",
+    "bootloader/wscript": b"# wscript\n",
+    "bootloader/src/main.c": b"int main(void){return 0;}\n",
+    # What a real sdist ships prebuilt, and the build must replace.
+    "PyInstaller/bootloader/Windows-64bit-intel/run.exe": pe(X64, b"prebuilt"),
+    "PyInstaller/bootloader/Windows-64bit-intel/runw.exe": pe(X64, b"prebuiltw"),
+}
+
+
+def sdist(files=None, top=None, extra=()):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for rel, content in (BASE_FILES if files is None else files).items():
+            info = tarfile.TarInfo("%s/%s" % (top or fp.TOP, rel))
+            info.size = len(content)
+            tar.addfile(info, io.BytesIO(content))
+        for info, content in extra:
+            tar.addfile(info, io.BytesIO(content) if content is not None else None)
+    return buf.getvalue()
+
+
+class _Response(io.BytesIO):
+    status = 200
+
+
+def _http_error(code, reason, headers=None):
+    msg = email.message.Message()
+    for k, v in (headers or {}).items():
+        msg[k] = v
+    return urllib.error.HTTPError(fp.URL, code, reason, msg, io.BytesIO(b"x"))
+
+
+class _Server:
+    """A scripted sequence of answers: bytes, or an exception to raise."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.calls = []
+
+    def __call__(self, url, timeout=None):
+        self.calls.append(url)
+        if not self.answers:
+            raise AssertionError("more requests than scripted")
+        answer = self.answers.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return _Response(answer)
+
+
+def _refuse(*_a, **_k):
+    raise AssertionError("the real network was used")
+
+
+class _Base(unittest.TestCase):
+    def setUp(self):
+        p = mock.patch("urllib.request.urlopen", _refuse)
+        p.start()
+        self.addCleanup(p.stop)
+        self.tmp = tempfile.mkdtemp(prefix="pyi-test-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.dest = os.path.join(self.tmp, "pyinstaller")
+        self.sleeps = []
+        self.logged = []
+
+    def pinned(self, data):
+        return dict(size=len(data), sha256=hashlib.sha256(data).hexdigest())
+
+    def fetch(self, server, data=None, **pin):
+        if data is not None:
+            pin = dict(self.pinned(data), **pin)
+        fp.fetch(self.dest, opener=server, sleep=self.sleeps.append,
+                 log=self.logged.append, **pin)
+
+    def assert_clean_failure(self):
+        """Nothing half-made: no destination, no archive, no staging."""
+        self.assertFalse(os.path.exists(self.dest))
+        self.assertEqual(os.listdir(self.tmp), [])
+
+
+# The pin itself ----------------------------------------------------------------
+
+class PinTest(unittest.TestCase):
+    def test_one_exact_version_from_pypi_with_its_published_hash(self):
+        self.assertRegex(fp.VERSION, r"^\d+\.\d+\.\d+$")
+        self.assertEqual(fp.VERSION, "6.22.3")
+        self.assertTrue(fp.URL.startswith("https://files.pythonhosted.org/packages/"))
+        self.assertTrue(fp.URL.endswith("/pyinstaller-%s.tar.gz" % fp.VERSION))
+        self.assertEqual(fp.SHA256,
+                         "05eb2f5615503e72939a7224d68b4aff572c6b0438ee4a17d0a4b481f399362d")
+        self.assertEqual(fp.SIZE, 4437180)
+
+    def test_nothing_resolves_latest_any_more(self):
+        gen = _read("gen_pkg.sh")
+        self.assertNotIn("pyinstaller/pyinstaller", gen)
+        self.assertNotIn("github.com/pyinstaller", gen)
+        code = _read("tools", "fetch_pyinstaller.py").split('"""', 2)[2]  # past the docstring
+        self.assertNotIn("releases/latest", code)
+        self.assertNotIn("github.com", code)
+        ci = _read(".github", "workflows", "main.yml")
+        self.assertNotRegex(ci, r"pip install[^\n]*pyinstaller==?\s*$")
+
+    def test_gen_pkg_delegates_and_propagates_failure(self):
+        gen = _read("gen_pkg.sh")
+        block = gen[gen.index('if [[ "$1" == "--get-pyinstaller" ]]'):
+                    gen.index('elif [[ "$1" == "--gen-fingerprint" ]]')]
+        self.assertIn('"$PYTHON" tools/fetch_pyinstaller.py fetch pyinstaller || exit 1',
+                      block)
+        for gone in ("mv pyinstaller-", "download_compat", "extract_zip", "release.zip"):
+            self.assertNotIn(gone, block)
+
+    def test_the_fingerprint_reports_the_pin(self):
+        gen = _read("gen_pkg.sh")
+        block = gen[gen.index('elif [[ "$1" == "--gen-fingerprint" ]]'):]
+        block = block[:block.index("exit 0")]
+        self.assertIn("tools/fetch_pyinstaller.py version", block)
+        self.assertNotIn("get_resource_version", block)
+
+
+# A valid archive -------------------------------------------------------------------
+
+class ValidArchiveTest(_Base):
+    def test_fetch_extracts_the_source_and_records_provenance(self):
+        data = sdist()
+        server = _Server(data)
+        self.fetch(server, data)
+        self.assertEqual(server.calls, [fp.URL])
+        for rel in fp.REQUIRED:
+            self.assertTrue(os.path.isfile(os.path.join(self.dest, *rel.split("/"))), rel)
+        with open(os.path.join(self.dest, fp.PROVENANCE), encoding="utf-8") as fh:
+            prov = fh.read()
+        self.assertIn("PyInstaller 6.22.3", prov)
+        self.assertIn("url %s" % fp.URL, prov)
+        self.assertIn("sha256 %s" % hashlib.sha256(data).hexdigest(), prov)
+        self.assertIn("prebuilt %s PyInstaller/bootloader/Windows-64bit-intel/run.exe"
+                      % hashlib.sha256(BASE_FILES[
+                          "PyInstaller/bootloader/Windows-64bit-intel/run.exe"]).hexdigest(),
+                      prov)
+        self.assertTrue(any("source: %s" % fp.URL in m for m in self.logged))
+        # Only the destination is left: no archive, no staging directory.
+        self.assertEqual(os.listdir(self.tmp), ["pyinstaller"])
+        self.assertEqual(self.sleeps, [])
+
+    def test_an_existing_destination_is_refused_and_untouched(self):
+        os.makedirs(self.dest)
+        with open(os.path.join(self.dest, "mine.txt"), "w", encoding="utf-8") as fh:
+            fh.write("keep")
+        server = _Server()
+        with self.assertRaisesRegex(fp.FetchError, "already exists"):
+            self.fetch(server, sdist())
+        self.assertEqual(server.calls, [])
+        self.assertEqual(os.listdir(self.dest), ["mine.txt"])
+
+
+# HTTP failures ---------------------------------------------------------------------
+
+class HttpTest(_Base):
+    def test_404_fails_at_once(self):
+        server = _Server(_http_error(404, "Not Found"))
+        with self.assertRaisesRegex(fp.FetchError, "HTTP 404 Not Found .*not retried"):
+            self.fetch(server, sdist())
+        self.assertEqual(len(server.calls), 1)
+        self.assertEqual(self.sleeps, [])
+        self.assert_clean_failure()
+
+    def test_403_fails_at_once(self):
+        server = _Server(_http_error(403, "Forbidden"))
+        with self.assertRaisesRegex(fp.FetchError, "HTTP 403"):
+            self.fetch(server, sdist())
+        self.assertEqual(len(server.calls), 1)
+        self.assert_clean_failure()
+
+    def test_rate_limiting_is_retried_with_its_retry_after(self):
+        data = sdist()
+        server = _Server(_http_error(429, "Too Many Requests", {"Retry-After": "7"}),
+                         data)
+        self.fetch(server, data)
+        self.assertEqual(len(server.calls), 2)
+        self.assertEqual(self.sleeps, [7])
+        self.assertTrue(os.path.isdir(self.dest))
+
+    def test_a_long_retry_after_is_capped(self):
+        data = sdist()
+        server = _Server(_http_error(429, "Too Many Requests", {"Retry-After": "3600"}),
+                         data)
+        self.fetch(server, data)
+        self.assertEqual(self.sleeps, [fp.MAX_RETRY_AFTER])
+
+    def test_persistent_rate_limiting_gives_up_after_a_bounded_number(self):
+        server = _Server(*[_http_error(429, "Too Many Requests")] * fp.ATTEMPTS)
+        with self.assertRaisesRegex(fp.FetchError,
+                                    "after %d attempts: HTTP 429" % fp.ATTEMPTS):
+            self.fetch(server, sdist())
+        self.assertEqual(len(server.calls), fp.ATTEMPTS)
+        self.assertEqual(len(self.sleeps), fp.ATTEMPTS - 1)
+        self.assertLessEqual(sum(self.sleeps), 60)
+        self.assert_clean_failure()
+
+    def test_server_errors_and_dropped_connections_are_retried(self):
+        data = sdist()
+        server = _Server(_http_error(503, "Service Unavailable"),
+                         urllib.error.URLError("connection reset"),
+                         TimeoutError("timed out"), data)
+        self.fetch(server, data)
+        self.assertEqual(len(server.calls), 4)
+        self.assertEqual(self.sleeps, list(fp.BACKOFF))
+
+
+# Bad content -------------------------------------------------------------------------
+
+class ContentTest(_Base):
+    def test_a_truncated_body_is_retried_then_refused(self):
+        data = sdist()
+        server = _Server(*[data[:100]] * fp.ATTEMPTS)
+        with self.assertRaisesRegex(fp.FetchError, "incomplete body: 100 of"):
+            self.fetch(server, data)
+        self.assertEqual(len(server.calls), fp.ATTEMPTS)
+        self.assert_clean_failure()
+
+    def test_a_truncated_body_then_a_whole_one_succeeds(self):
+        data = sdist()
+        self.fetch(_Server(data[:100], data), data)
+        self.assertTrue(os.path.isdir(self.dest))
+
+    def test_a_checksum_mismatch_is_refused_and_not_retried(self):
+        data = sdist()
+        other = bytearray(data)
+        other[-5] ^= 0xFF
+        server = _Server(bytes(other))
+        with self.assertRaisesRegex(fp.FetchError, "SHA-256 .* refusing it"):
+            self.fetch(server, data)
+        self.assertEqual(len(server.calls), 1)
+        self.assert_clean_failure()
+
+    def test_an_error_page_with_status_200_is_refused(self):
+        page = b"Not Found"
+        server = _Server(*[page] * fp.ATTEMPTS)
+        with self.assertRaises(fp.FetchError):
+            self.fetch(server, sdist())
+        self.assert_clean_failure()
+
+    def test_an_archive_that_is_not_a_tar_is_refused_before_extraction(self):
+        junk = b"PK\x03\x04 this is not a gzip tar at all" * 10
+        with self.assertRaisesRegex(fp.FetchError, "cannot read .* as a gzip tar"):
+            self.fetch(_Server(junk), junk)
+        self.assert_clean_failure()
+
+    def test_a_truncated_tar_with_the_pinned_hash_is_refused(self):
+        whole = sdist()
+        cut = whole[: len(whole) // 2]
+        with self.assertRaisesRegex(fp.FetchError, "cannot read"):
+            self.fetch(_Server(cut), cut)
+        self.assert_clean_failure()
+
+
+class MembersTest(_Base):
+    def _refused(self, data, pattern):
+        with self.assertRaisesRegex(fp.FetchError, pattern):
+            self.fetch(_Server(data), data)
+        self.assert_clean_failure()
+
+    def test_missing_bootloader_sources(self):
+        files = {k: v for k, v in BASE_FILES.items() if not k.startswith("bootloader/")}
+        self._refused(sdist(files), "lacks bootloader/waf, bootloader/wscript")
+
+    def test_missing_setup(self):
+        files = dict(BASE_FILES)
+        del files["setup.py"]
+        self._refused(sdist(files), "lacks setup.py")
+
+    def test_the_wrong_top_directory(self):
+        self._refused(sdist(top="pyinstaller-6.0.0"), "unexpected path")
+
+    def test_path_traversal(self):
+        info = tarfile.TarInfo(fp.TOP + "/../escape.txt")
+        info.size = 1
+        self._refused(sdist(extra=[(info, b"x")]), "unexpected path")
+
+    def test_an_absolute_path(self):
+        info = tarfile.TarInfo("/etc/escape")
+        info.size = 1
+        self._refused(sdist(extra=[(info, b"x")]), "unsafe path")
+
+    def test_a_symlink_member(self):
+        info = tarfile.TarInfo(fp.TOP + "/bootloader/link")
+        info.type = tarfile.SYMTYPE
+        info.linkname = "/etc/passwd"
+        self._refused(sdist(extra=[(info, None)]), "not a plain file")
+
+    def test_a_device_member(self):
+        info = tarfile.TarInfo(fp.TOP + "/dev")
+        info.type = tarfile.CHRTYPE
+        self._refused(sdist(extra=[(info, None)]), "not a plain file")
+
+
+# The bootloader built from it ---------------------------------------------------------
+
+class BuiltBootloaderTest(_Base):
+    def setUp(self):
+        super().setUp()
+        data = sdist()
+        self.fetch(_Server(data), data)
+
+    def build(self, subdir, machine, prebuilt=False):
+        d = os.path.join(self.dest, "PyInstaller", "bootloader", subdir)
+        os.makedirs(d, exist_ok=True)
+        for name in fp.BOOTLOADERS:
+            content = (BASE_FILES["PyInstaller/bootloader/%s/%s" % (subdir, name)]
+                       if prebuilt else pe(machine, b"compiled " + name.encode()))
+            with open(os.path.join(d, name), "wb") as fh:
+                fh.write(content)
+        return d
+
+    def test_x64_built_here(self):
+        self.build("Windows-64bit-intel", X64)
+        got = fp.check_built(self.dest, "x64")
+        self.assertEqual(sorted(got), sorted(fp.BOOTLOADERS))
+
+    def test_arm64_built_here(self):
+        self.build("Windows-64bit-arm", ARM64)
+        self.assertEqual(sorted(fp.check_built(self.dest, "arm64")),
+                         sorted(fp.BOOTLOADERS))
+
+    def test_arm64_job_that_built_x64_is_caught(self):
+        # waf guessing the target wrong: the file is where ARM64 expects it,
+        # and is x64.
+        self.build("Windows-64bit-arm", X64)
+        with self.assertRaisesRegex(fp.FetchError, "is x64, expected ARM64"):
+            fp.check_built(self.dest, "arm64")
+
+    def test_arm64_job_with_only_an_x64_build_is_caught(self):
+        self.build("Windows-64bit-intel", X64)
+        with self.assertRaisesRegex(fp.FetchError, "Windows-64bit-arm/run.exe was not built"):
+            fp.check_built(self.dest, "arm64")
+
+    def test_the_sdists_prebuilt_bootloader_does_not_pass_as_ours(self):
+        # waf failed silently, or never ran: what is there is what shipped.
+        with self.assertRaisesRegex(fp.FetchError, "prebuilt bootloader, not one compiled"):
+            fp.check_built(self.dest, "x64")
+
+    def test_a_tree_not_made_by_fetch_is_refused(self):
+        os.unlink(os.path.join(self.dest, fp.PROVENANCE))
+        self.build("Windows-64bit-intel", X64)
+        with self.assertRaisesRegex(fp.FetchError, "was not made by `fetch`"):
+            fp.check_built(self.dest, "x64")
+
+    def _installed(self, subdir, files):
+        site = os.path.join(self.tmp, "site", "PyInstaller")
+        d = os.path.join(site, "bootloader", subdir)
+        os.makedirs(d)
+        for name, content in files.items():
+            with open(os.path.join(d, name), "wb") as fh:
+                fh.write(content)
+        return site
+
+    def test_installed_is_the_pinned_version_with_our_bootloader(self):
+        built = self.build("Windows-64bit-arm", ARM64)
+        files = {}
+        for name in fp.BOOTLOADERS:
+            with open(os.path.join(built, name), "rb") as fh:
+                files[name] = fh.read()
+        site = self._installed("Windows-64bit-arm", files)
+        fp.check_installed(self.dest, "arm64", pyinstaller_dir=site, version="6.22.3")
+
+    def test_installed_wrong_version_is_refused(self):
+        self.build("Windows-64bit-intel", X64)
+        with self.assertRaisesRegex(fp.FetchError, "installed PyInstaller is 6.0.0"):
+            fp.check_installed(self.dest, "x64", pyinstaller_dir=self.tmp, version="6.0.0")
+
+    def test_installed_with_a_different_bootloader_is_refused(self):
+        self.build("Windows-64bit-intel", X64)
+        site = self._installed("Windows-64bit-intel",
+                               {n: pe(X64, b"wheel") for n in fp.BOOTLOADERS})
+        with self.assertRaisesRegex(fp.FetchError, "is not the bootloader built in"):
+            fp.check_installed(self.dest, "x64", pyinstaller_dir=site, version="6.22.3")
+
+
+# The CLI and gen_pkg.sh --------------------------------------------------------------
+
+class CliTest(unittest.TestCase):
+    def _run(self, *args, cwd=None):
+        return subprocess.run([sys.executable, "-I", TOOL] + list(args), cwd=cwd,
+                              capture_output=True, text=True, timeout=60)
+
+    def test_version(self):
+        self.assertEqual(self._run("version").stdout.strip(), "6.22.3")
+
+    def test_check_built_on_a_missing_tree_fails_with_a_reason(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = self._run("check-built", os.path.join(d, "nope"), "--arch", "x64")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("was not made by `fetch`", r.stderr)
+
+    def test_an_unknown_arch_is_a_usage_error(self):
+        self.assertEqual(self._run("check-built", "x", "--arch", "x86").returncode, 2)
+
+
+@unittest.skipUnless(BASH, "needs bash")
+class GenPkgGetPyinstallerTest(unittest.TestCase):
+    """`gen_pkg.sh --get-pyinstaller` in a scratch copy, with the tool
+    replaced by a stub that succeeds or fails, and curl/wget by stubs that
+    fail the test if called."""
+
+    def _run(self, tool_exit):
+        d = tempfile.mkdtemp(prefix="pyi-gen-")
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        shutil.copy(os.path.join(ROOT, "gen_pkg.sh"), d)
+        os.makedirs(os.path.join(d, "tools"))
+        with open(os.path.join(d, "tools", "fetch_pyinstaller.py"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("import sys\nprint('stub', sys.argv[1:])\nsys.exit(%d)\n" % tool_exit)
+        bin_dir = os.path.join(d, "bin")
+        os.makedirs(bin_dir)
+        for name in ("curl", "wget"):
+            p = os.path.join(bin_dir, name)
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write("#!/bin/sh\necho NETWORK >&2\nexit 99\n")
+            os.chmod(p, 0o755)
+        py = os.path.join(bin_dir, "python3")
+        with open(py, "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\nexec %s \"$@\"\n" % sys.executable)
+        os.chmod(py, 0o755)
+        r = subprocess.run([BASH, os.path.join(d, "gen_pkg.sh"), "--get-pyinstaller"],
+                           env={"PATH": bin_dir + ":/usr/bin:/bin", "HOME": d},
+                           capture_output=True, text=True, timeout=60)
+        return r, d
+
+    def test_success_is_success(self):
+        r, d = self._run(0)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("stub ['fetch', 'pyinstaller']", r.stdout)
+        self.assertNotIn("NETWORK", r.stderr)
+
+    def test_a_failed_fetch_fails_the_script(self):
+        r, d = self._run(1)
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn("NETWORK", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(d, "pyinstaller")))
+        self.assertFalse(os.path.exists(os.path.join(d, "release.zip")))
+
+
+# The workflow steps ----------------------------------------------------------------
+
+def _job(name):
+    ci = _read(".github", "workflows", "main.yml")
+    start = ci.index("\n  %s:\n" % name)
+    nxt = re.search(r"\n  [a-z0-9-]+:\n", ci[start + 1:])
+    return ci[start: start + 1 + nxt.start()] if nxt else ci[start:]
+
+
+def _step_run(job, step):
+    text = _job(job)
+    i = text.index("- name: %s\n" % step)
+    body = text[i:]
+    j = body.find("\n    - name:", 1)
+    body = body if j < 0 else body[:j]
+    run = body[body.index("run: |\n") + len("run: |\n"):]
+    lines = []
+    for line in run.splitlines():
+        if line.startswith("      shell:"):
+            break
+        lines.append(line.strip())
+    return [ln for ln in lines if ln]
+
+
+class WorkflowTest(unittest.TestCase):
+    JOBS = {"build-win64": "x64", "build-win64-legacy": "x64", "build-win-arm64": "arm64"}
+
+    def test_each_windows_job_runs_the_checked_sequence(self):
+        for job, arch in self.JOBS.items():
+            with self.subTest(job=job):
+                cmds = _step_run(job, "PyInstaller Bootloader")
+                self.assertEqual(cmds[0], "set -euo pipefail")
+                self.assertEqual(cmds[1], "./gen_pkg.sh --get-pyinstaller")
+                self.assertEqual(cmds[2], "cd pyinstaller/bootloader")
+                self.assertTrue(cmds[3].startswith("python ./waf "))
+                self.assertTrue(cmds[3].endswith(" distclean all"))
+                self.assertEqual(cmds[4], "cd ../..")
+                self.assertEqual(
+                    cmds[5], "python tools/fetch_pyinstaller.py check-built pyinstaller --arch %s" % arch)
+                self.assertEqual(cmds[6], "pip install ./pyinstaller")
+                self.assertEqual(
+                    cmds[7], "python tools/fetch_pyinstaller.py check-installed pyinstaller --arch %s" % arch)
+                self.assertEqual(len(cmds), 8)
+                for c in cmds:
+                    self.assertNotIn(";", c, "no ';' chaining: one command per line")
+                    self.assertNotIn("||", c)
+
+    def test_only_arm64_pins_the_waf_target_and_compiler(self):
+        for job, arch in self.JOBS.items():
+            waf = _step_run(job, "PyInstaller Bootloader")[3]
+            with self.subTest(job=job):
+                if arch == "arm64":
+                    self.assertEqual(waf, "python ./waf --target-arch=64bit-arm "
+                                          "--check-c-compiler=msvc distclean all")
+                else:
+                    self.assertEqual(waf, "python ./waf distclean all")
+
+    def test_the_bootloader_step_runs_in_bash(self):
+        for job in self.JOBS:
+            text = _job(job)
+            step = text[text.index("- name: PyInstaller Bootloader"):]
+            step = step[:step.index("\n    - name:", 1)]
+            with self.subTest(job=job):
+                self.assertIn("shell: bash", step)
+
+    def test_arm64_still_checks_its_inputs_and_its_output(self):
+        self.assertIn("python tools/check_win_arch.py mpv-2.dll",
+                      _job("build-win-arm64"))
+        self.assertIn("python tools/check_win_arch.py --skip-interpreter "
+                      "dist/JellyHomePlayer/JellyHomePlayer.exe", _job("build-win-arm64"))
+
+    def test_the_bootloader_comes_before_the_main_build(self):
+        for job in self.JOBS:
+            text = _job(job)
+            with self.subTest(job=job):
+                self.assertLess(text.index("- name: PyInstaller Bootloader"),
+                                text.index("- name: Main Build"))
+
+    def test_the_tools_never_ship(self):
+        for bat in ("build-win.bat", "build-win-arm64.bat", "build-win-dbg.bat"):
+            self.assertNotIn("fetch_pyinstaller", _read(bat))
+        self.assertNotIn("tools", _read("MANIFEST.in"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -133,21 +133,16 @@ function report_po_compiler {
 
 if [[ "$1" == "--get-pyinstaller" ]]
 then
-    echo "Downloading pyinstaller..."
-    pi_version=$(get_resource_version pyinstaller/pyinstaller)
-    download_compat release.zip "https://github.com/pyinstaller/pyinstaller/archive/$pi_version.zip" "pi"
-    (
-        mkdir pyinstaller
-        cd pyinstaller
-        extract_zip ../release.zip . && rm ../release.zip
-        mv pyinstaller-*/* ./
-        rm -r pyinstaller-*
-    )
+    # The pinned sdist, verified before it is extracted: see
+    # tools/fetch_pyinstaller.py. Any failure is this script's exit status,
+    # so nothing after it (waf, pip install) runs on a bad download.
+    find_python || exit 1
+    "$PYTHON" tools/fetch_pyinstaller.py fetch pyinstaller || exit 1
     exit 0
 elif [[ "$1" == "--gen-fingerprint" ]]
 then
     (
-        get_resource_version pyinstaller/pyinstaller
+        find_python > /dev/null && "$PYTHON" tools/fetch_pyinstaller.py version
         find_python > /dev/null && "$PYTHON" tools/shader_pack.py pin | cut -d ' ' -f 1
     ) | tee az-cache-fingerprint.list
     exit 0

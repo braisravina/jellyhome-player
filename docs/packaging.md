@@ -190,7 +190,8 @@ a working build of the wrong thing rather than an error.** That is why:
 - `tools/check_win_arch.py` runs **twice** in that job — on `mpv-2.dll` before
   building, on `JellyHomePlayer.exe` after — instead of the flags being trusted;
 - the waf invocation is pinned with `--target-arch=64bit-arm --check-c-compiler=msvc`
-  for the same reason;
+  for the same reason, and `tools/fetch_pyinstaller.py check-built --arch arm64` then reads
+  the PE machine type of the `run.exe` / `runw.exe` it produced, before `pip install`;
 - there is **no `setup-git-for-windows-sdk` step**: that action's `aarch64` resolves to
   artifacts `git-sdk-arm64` does not publish, and using the x86_64 SDK under emulation
   means relying on MSYS2's `fork()` emulation, which is the part that does not hold up.

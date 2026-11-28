@@ -75,10 +75,19 @@ builds without complaint and produces the wrong client; `tools/check_win_arch.py
    [packaging.md](packaging.md) section 1.
 6. In Git Bash, build the PyInstaller bootloader from source:
    ```bash
+   set -euo pipefail
    ./gen_pkg.sh --get-pyinstaller
-   cd pyinstaller/bootloader && python ./waf distclean all && cd .. && pip install .
-   cd ..
+   cd pyinstaller/bootloader
+   python ./waf distclean all
+   cd ../..
+   python tools/fetch_pyinstaller.py check-built pyinstaller --arch x64
+   pip install ./pyinstaller
+   python tools/fetch_pyinstaller.py check-installed pyinstaller --arch x64
    ```
+   `--get-pyinstaller` downloads the PyInstaller sdist pinned in `tools/fetch_pyinstaller.py`
+   (version, PyPI url, SHA-256 and size) and checks it before extracting it into
+   `pyinstaller/`, which must not already exist. The two checks confirm the bootloader was
+   compiled here for that architecture and is the one pip installed. Use `--arch arm64` on ARM64.
    A stock `pip install pyinstaller` also works, but its prebuilt bootloader is often flagged
    by antivirus software. On ARM64, add `--target-arch=64bit-arm --check-c-compiler=msvc` to
    the `waf` command, or it may silently build an x64 bootloader.
