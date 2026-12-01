@@ -25,7 +25,7 @@ The tables below are enforced by `tests/test_auth_header_truth_table.py`.
 | | Where | When | Asks |
 |---|---|---|---|
 | **A** | `_apply_auth_headers` (`player.py`) | before the URL is built | may mpv hold our header at all? |
-| **B** | the `same_origin` check in `play()` | after the URL is built | does the media actually come from us? |
+| **B** | the `same_origin` check in `play()`, and for subtitles `_refuse_header_for_negotiated_subtitles` in `get_playback_url` | after PlaybackInfo | do the media and every subtitle mpv may fetch actually come from us? |
 
 Neither can move. A has to precede the URL because `_get_url_from_source`
 needs to know whether the URL must carry a token itself. B has to follow it
@@ -76,6 +76,35 @@ its port, was ruled foreign — which refuses the header *and* makes
 `reauthorize_sidecars` skip it, leaving that URL with no credential of any
 kind. `tests/test_auth_header_truth_table.py` pins the two against each
 other, so a second copy fails the suite rather than the invariant.
+
+## 2b. Decision B for subtitles — the negotiated map
+
+Decision A reads the *item*. What `sub-add` fetches is `video.subtitle_url`,
+which `map_streams` builds from the *negotiated* source, and the two need not
+agree: PlaybackInfo can name a subtitle the item did not list, or listed
+without a `Path` (a source a plugin adds at playback time, a live stream).
+Decision A cannot see those, so the header went out to that host (F57, G1).
+
+So the final map is asked again, by `negotiated_foreign_subtitle_hosts`, after
+every `map_streams` in `get_playback_url` and **before**
+`_get_url_from_source`. The order is the point: a direct-stream URL is built
+without `ApiKey` while `auth_via_header` is set, so a refusal that came after
+the URL would leave our own stream with no credential. Refusing first lets the
+URL take its token the ordinary way; `play()` then sees the header was
+installed and is now refused, and clears the option.
+
+The test is the same `utils.same_origin` as everywhere else, and it fails
+closed: a URL that is malformed, empty, relative, not a string, carries a bad
+port, or cannot be compared with an unreadable server address counts as
+foreign. So does a plain local path — an offline copy's sidecars — which
+costs nothing there, since the stream is a local file that needs no
+credential either, and keeps "how would mpv resolve this?" out of a decision
+about where a token may go.
+
+`play()` also asks the same question of the finished URL as a safety net, for
+a `get_playback_url` that skipped the check (a subclass, a stub). There the
+URL is already built, so the net fails closed and may cost a 401; a leaked
+token is not recoverable.
 
 ## 3. The invariant across both
 

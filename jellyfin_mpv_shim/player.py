@@ -2844,7 +2844,8 @@ class PlayerManager(AudioMixin, ReportingMixin, WindowMixin):
         try:
             # BEFORE the url is built: whether the header took decides
             # whether the url has to carry the token itself.
-            video.auth_via_header = self._apply_auth_headers(video)
+            installed = self._apply_auth_headers(video)
+            video.auth_via_header = installed
             # Also before the url: the aid handed to PlaybackInfo is what the
             # server bakes into a transcode, so a track settled afterwards
             # cannot be heard. The rule first, then the remembered choice over
@@ -2877,6 +2878,23 @@ class PlayerManager(AudioMixin, ReportingMixin, WindowMixin):
                 # it has nothing to lose (docs/auth-headers.md section 3).
                 log.info("Not sending the auth header to mpv: this item "
                          "streams from another host.")
+                self._revoke_auth_header(video)
+            elif video.auth_via_header and self._negotiated_subtitle_is_foreign(
+                    video):
+                # The safety net. `Video.get_playback_url` already refuses the
+                # header for a negotiated foreign subtitle, before the url is
+                # built so the url can carry its own token. Reaching here
+                # means a url that skipped that (a subclass, a stub): fail
+                # closed -- a 401 is recoverable, a leaked token is not.
+                log.warning("Not sending the auth header to mpv: a subtitle "
+                            "is on another origin and the url was built "
+                            "without checking it.")
+                self._revoke_auth_header(video)
+            elif installed and not video.auth_via_header:
+                # `get_playback_url` refused it for a subtitle the server only
+                # named during negotiation (docs/auth-headers.md section 2b).
+                # The url already carries its token; the option still holds
+                # ours and is global, so it has to be cleared here.
                 self._revoke_auth_header(video)
             if not video.auth_via_header:
                 # The subtitles are still OURS: map_streams built their urls
@@ -2920,6 +2938,20 @@ class PlayerManager(AudioMixin, ReportingMixin, WindowMixin):
                              is_initial_play, apply_memory, pause_stills)
         finally:
             self._start_in_progress = False
+
+    @staticmethod
+    def _negotiated_subtitle_is_foreign(video):
+        """Whether any subtitle url mpv may be given is off our origin.
+        Fails closed: no answer is "yes"."""
+        check = getattr(video, "negotiated_foreign_subtitle_hosts", None)
+        if check is None:
+            return True
+        try:
+            return bool(check())
+        except Exception:
+            log.debug("could not check the negotiated subtitle hosts",
+                      exc_info=True)
+            return True
 
     def _apply_auth_headers(self, video):
         """Hand mpv this server's Authorization header. True if it took.

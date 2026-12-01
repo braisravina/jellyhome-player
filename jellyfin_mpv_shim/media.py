@@ -442,6 +442,75 @@ class Video(object):
             sep = "&" if "?" in url else "?"
             self.subtitle_url[index] = "%s%sApiKey=%s" % (url, sep, token)
 
+    def negotiated_foreign_subtitle_hosts(self):
+        """Hosts, other than our server, of the subtitle urls mpv may be given.
+
+        ``foreign_subtitle_hosts`` answers this from the *item*, before
+        PlaybackInfo, because the header has to be decided before the stream
+        url is built. But the urls ``sub-add`` actually fetches are the ones
+        ``map_streams`` builds from the *negotiated* source -- and PlaybackInfo
+        can carry a subtitle the item did not list, or listed without a
+        ``Path`` (a source a plugin adds at playback time, a live stream). The
+        pre-check cannot see those, so this is asked again of the final map.
+
+        Fails closed: anything that is not provably same-origin is foreign --
+        an unparseable url, a non-string, a malformed port, an empty or
+        relative url, a server address that cannot be read. That includes a
+        plain local path, which is what an offline copy's sidecars are; it
+        costs nothing there, because the stream is a local file that needs no
+        credential either, and it keeps "how would mpv resolve this?" out of a
+        decision about where a token may go.
+        """
+        from .utils import same_origin
+
+        foreign = set()
+        try:
+            server = self.client.config.data.get("auth.server") or ""
+            urls = list((getattr(self, "subtitle_url", None) or {}).values())
+        except Exception:
+            # Unanswerable is foreign. (Not an early `return {"unknown"}`:
+            # tools/mutation_plans/sync_review_2026_09_03.py targets that
+            # line in foreign_subtitle_hosts and needs it to stay unique.)
+            foreign.add("unknown")
+            urls = []
+        for url in urls:
+            if url is None:
+                # `_add_external_sub` hands mpv nothing for a missing url.
+                continue
+            if isinstance(url, str) and same_origin(url, server):
+                continue
+            try:
+                host = urllib.parse.urlparse(url).hostname
+            except Exception:
+                host = None
+            foreign.add(host or "unknown")
+        return foreign
+
+    def _refuse_header_for_negotiated_subtitles(self):
+        """Decision B for the subtitles: drop the header *before* the stream
+        url is built, so the url takes its own token the ordinary way.
+
+        Called after every ``map_streams`` in ``get_playback_url``. It has to
+        precede ``_get_url_from_source``: a direct-stream url is built without
+        ``ApiKey`` while ``auth_via_header`` is set, so refusing afterwards
+        would leave our own stream with no credential at all. ``play()``
+        clears the mpv option once it sees the outcome. Once refused it stays
+        refused for this negotiation.
+        """
+        if not self.auth_via_header:
+            return
+        try:
+            foreign = self.negotiated_foreign_subtitle_hosts()
+        except Exception:
+            log.debug("could not check the negotiated subtitle hosts",
+                      exc_info=True)
+            foreign = {"unknown"}
+        if foreign:
+            log.info("Not sending the auth header to mpv: the negotiated "
+                     "stream has a subtitle on %s.",
+                     ", ".join(sorted(str(h) for h in foreign)))
+            self.auth_via_header = False
+
     def map_streams(self):
         self.subtitle_seq = {}
         self.subtitle_uid = {}
@@ -1102,6 +1171,7 @@ class Video(object):
             self.get_intro(self.media_source["Id"])
 
         self.map_streams()
+        self._refuse_header_for_negotiated_subtitles()
         url = self._get_url_from_source()
 
         # If there are more media sources and the default one fails, try all of them.
@@ -1111,6 +1181,7 @@ class Video(object):
                 if media_source["Id"] != self.srcid:
                     self.media_source = media_source
                     self.map_streams()
+                    self._refuse_header_for_negotiated_subtitles()
                     url = self._get_url_from_source()
                     if url is not None:
                         break
