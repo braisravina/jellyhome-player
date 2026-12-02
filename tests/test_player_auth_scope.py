@@ -94,7 +94,10 @@ def _pm():
     # A real PlayerManager always has one; CLI mode sets it None.
     pm.menu = None
     pm.played = []
-    pm._play_media = lambda video, url, *a, **kw: pm.played.append(url)
+    # What the real _play_media does first with the url: write the header
+    # decision into mpv (under `_lock`, after `_ensure_mpv`).
+    pm._play_media = lambda video, url, *a, **kw: pm.played.append(
+        pm._install_auth_header(video, url))
     return pm
 
 
@@ -188,8 +191,9 @@ class ForeignMediaHostTest(unittest.TestCase):
                                       v._get_url_from_source())[1]
         pm = _pm()
         pm.seen = []
-        pm._play_media = lambda video, url, *a, **k: pm.seen.append(
-            (video.subtitle_url.get(2), _headers(pm)))
+        pm._play_media = lambda video, url, *a, **k: (
+            pm._install_auth_header(video, url),
+            pm.seen.append((video.subtitle_url.get(2), _headers(pm))))
         return v, pm
 
     def test_our_own_subtitle_keeps_a_credential_when_the_header_is_revoked(self):

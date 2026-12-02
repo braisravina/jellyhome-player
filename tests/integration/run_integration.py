@@ -71,6 +71,9 @@ PER_BACKEND_FAKE = [
     # The start of playback, which is where the two backends' observer APIs
     # actually differ: the load wait dispatches on which one the handle has.
     "tests.integration.test_playback_start",
+    # Where in that start the auth header is written (F57): the same load
+    # wait, so the same per-backend split.
+    "tests.integration.test_auth_header_at_load",
     "tests.integration.test_keyboard_controls",
     "tests.integration.test_lifecycle",
     "tests.integration.test_mpv_lifecycle",

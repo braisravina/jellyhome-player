@@ -332,7 +332,7 @@ class Video(object):
             server = self.client.config.data.get("auth.server") or ""
         except Exception:
             # Fail CLOSED, and here rather than at the caller: this swallows
-            # the failure, so an empty answer reaches `_apply_auth_headers` as
+            # the failure, so an empty answer reaches `_decide_auth_header` as
             # "nothing foreign" and it installs the header. No guard above can
             # supply what never gets raised.
             return {"unknown"}
@@ -423,24 +423,35 @@ class Video(object):
         not be handed our token, which is the rule the revoke exists to
         enforce in the first place.
         """
-        from .utils import same_origin
-
         if not self.subtitle_url:
             return
+        for index, url in list(self.subtitle_url.items()):
+            if url:
+                self.subtitle_url[index] = self.authorize_url(url)
+
+    def authorize_url(self, url):
+        """``url`` with ``ApiKey`` added if it is on our own origin and does
+        not carry a token already; anything else is returned unchanged.
+
+        The one place a token goes into a url after the fact: our sidecars
+        when the header is off (`reauthorize_sidecars`), and the stream url
+        itself when mpv refuses the header at the load
+        (`PlayerManager._install_auth_header`), which is the one refusal that
+        is only learnt after the url was built.
+        """
+        from .utils import same_origin
+
         try:
             server = self.client.config.data["auth.server"]
             token = self.client.config.data["auth.token"]
         except Exception:
-            return
-        if not token:
-            return
-        for index, url in list(self.subtitle_url.items()):
-            if not url or not same_origin(url, server):
-                continue
-            if "ApiKey=" in url or "api_key=" in url:
-                continue
-            sep = "&" if "?" in url else "?"
-            self.subtitle_url[index] = "%s%sApiKey=%s" % (url, sep, token)
+            return url
+        if not token or not url or not same_origin(url, server):
+            return url
+        if "ApiKey=" in url or "api_key=" in url:
+            return url
+        sep = "&" if "?" in url else "?"
+        return "%s%sApiKey=%s" % (url, sep, token)
 
     def negotiated_foreign_subtitle_hosts(self):
         """Hosts, other than our server, of the subtitle urls mpv may be given.
@@ -1154,7 +1165,8 @@ class Video(object):
             # metadata with no file behind it -- answers PlaybackInfo with
             # `MediaSources: []`, and everything below dereferences this.
             # `play()` already has the guard for an unplayable item (its "no
-            # URL found" branch, which also revokes the auth header), and it
+            # URL found" branch, which never reaches the load that would
+            # write the auth header), and it
             # was unreachable from here: the dereference is three lines down,
             # so what reached the caller was a TypeError -- on the DEFAULT
             # configuration, since the segment lookup runs whenever any

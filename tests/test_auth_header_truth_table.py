@@ -8,8 +8,9 @@ awkward about this subsystem follows from that.
 
 There are two decisions and they are made at different times:
 
-  A. `_apply_auth_headers`, BEFORE the url is built -- the url has to know
-     whether to carry a token itself.
+  A. `_decide_auth_header`, BEFORE the url is built -- the url has to know
+     whether to carry a token itself. Only decided there; mpv is written by
+     `_install_auth_header`, at the load.
   B. the origin check, AFTER it -- the media's host is not known until the
      negotiation has run.
 
@@ -152,9 +153,14 @@ def _play(source, streams, alive=True, header='MediaBrowser Token="%s"' % TOKEN,
     pm._track_memory = None
     pm.menu = None
     seen = {}
-    pm._play_media = lambda video, url, *a, **k: seen.update(
-        url=url, subs=dict(video.subtitle_url),
-        headers=" ".join(pm._player.http_header_fields or []))
+
+    def play_media(video, url, *a, **k):
+        # What the real one does first: write the decision into mpv, at the
+        # load, under `_lock` (`_install_auth_header`).
+        url = pm._install_auth_header(video, url)
+        seen.update(url=url, subs=dict(video.subtitle_url),
+                    headers=" ".join(pm._player.http_header_fields or []))
+    pm._play_media = play_media
     with mock.patch("jellyfin_mpv_shim.media.settings.direct_paths", True):
         pm.play(v)
     return (v.auth_via_header, seen.get("headers", ""), seen.get("url", ""),
@@ -194,7 +200,7 @@ class WhenTheHeaderIsInstalledTest(unittest.TestCase):
         """The one failure the caller's guard cannot supply.
 
         `foreign_subtitle_hosts` swallows a bad `auth.server` rather than
-        raising, so an empty answer never reaches `_apply_auth_headers` as an
+        raising, so an empty answer never reaches `_decide_auth_header` as an
         error -- it reaches it as "nothing foreign", and the token goes to
         mpv. Whoever cannot tell whose host it is has to say "foreign".
         """
@@ -263,8 +269,7 @@ class WhenTheHeaderIsInstalledTest(unittest.TestCase):
         pm = PlayerManager.__new__(PlayerManager)
         pm._player = _FakePlayer()
         pm._mpv_alive = True
-        self.assertFalse(pm._apply_auth_headers(v))
-        self.assertNotIn(STALE, " ".join(pm._player.http_header_fields or []))
+        self.assertFalse(pm._decide_auth_header(v))
 
     def test_an_unauthenticated_probe_refuses_it(self):
         """A header with no Token= in it. Claiming success here would strip a

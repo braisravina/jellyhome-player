@@ -24,36 +24,40 @@ The tables below are enforced by `tests/test_auth_header_truth_table.py`.
 
 | | Where | When | Asks |
 |---|---|---|---|
-| **A** | `_apply_auth_headers` (`player.py`) | before the URL is built | may mpv hold our header at all? |
+| **A** | `_decide_auth_header` (`player.py`) | before the URL is built | may mpv hold our header at all? |
 | **B** | the `same_origin` check in `play()`, and for subtitles `_refuse_header_for_negotiated_subtitles` in `get_playback_url` | after PlaybackInfo | do the media and every subtitle mpv may fetch actually come from us? |
 
 Neither can move. A has to precede the URL because `_get_url_from_source`
 needs to know whether the URL must carry a token itself. B has to follow it
 because the stream's host does not exist until PlaybackInfo has run.
 
+Both are only **decisions**. Neither writes to mpv; the outcome is written
+once, by `_install_auth_header`, at the load (section 2c).
+
 ## 2. Decision A — is the header installed?
 
 Every row after the first answers "no", and **every "no" must still clear the
 option**: the previous item's token is sitting in it, and declining to set a
-new one is not the same as taking the old one back. The clear is at the top of
-the function rather than on each `return False` for exactly that reason.
+new one is not the same as taking the old one back. The clear is the
+fall-through of `_install_auth_header` -- every outcome but "install" ends in
+it -- rather than a write on each `return False`, for exactly that reason.
 
 | Condition | Installed | Why |
 |-----------|-----------|-----|
 | all clear | yes | the ordinary case |
-| mpv is not alive | no | the handle is dead and `_ensure_mpv` re-creates it moments later, holding no header of ours. Writing a property on a destroyed libmpv handle takes the process with it, so this returns *before* the clear as well |
+| mpv is not alive | no | the handle is dead and `_ensure_mpv` re-creates it moments later. Kept as a "no" although the decision writes nothing: a URL carrying its own token does not depend on the rebuilt handle taking an option. `_install_auth_header` never writes to a dead handle either -- a property write on a destroyed libmpv handle takes the process with it |
 | no client | no | a half-built client must answer "no header", not `AttributeError` out of a start |
 | the header cannot be built | no | same |
 | the header carries no `Token=` | no | an unauthenticated probe. Claiming success would strip a URL that needs one |
 | the item has a **foreign subtitle host** | no | `http-header-fields` is global: mpv would send our token to whoever hosts that subtitle. There is no per-URL header option, so the only safe answer is not to set it |
-| mpv refuses the option | no | fall back to the URL |
+| mpv refuses the option | no | learnt only at the load, after the URL was built without a token, so `_install_auth_header` falls back itself: `Video.authorize_url` puts `ApiKey` into our own stream URL and `reauthorize_sidecars` into our own sidecars. Anything on another origin is left alone |
 
 `foreign_subtitle_hosts()` reads each subtitle's **`Path`**, not its
 `DeliveryUrl`, because this has to be answerable before PlaybackInfo. The
 server sets `IsExternalUrl` exactly when `Path` is already an absolute
 `http(s)` URI (`StreamInfo.cs:1264-1274`), so the same test on `Path` is the
 honest pre-check. Both sides fail closed, and they have to, because only one of them can. A
-raise that escapes the check is caught by `_apply_auth_headers`, which then
+raise that escapes the check is caught by `_decide_auth_header`, which then
 answers "foreign". A failure *inside* it — `auth.server` unparseable, or a
 malformed port — never reaches the caller at all, so the function answers
 `{"unknown"}` itself. Returning an empty set there reads to the caller as
@@ -105,6 +109,55 @@ about where a token may go.
 a `get_playback_url` that skipped the check (a subclass, a stub). There the
 URL is already built, so the net fails closed and may cost a 401; a leaked
 token is not recoverable.
+
+## 2c. When it is written — at the load, under `_lock`
+
+Decisions A and B run in `play()`, outside `_lock`, before the start has
+committed to anything: PlaybackInfo can still fail, the user can still
+cancel, and another start can still overtake this one. Meanwhile the item
+being replaced **is still playing** (a start is a hand-over), and it is
+relying on whatever the option holds -- a subtitle it adds later is fetched
+with it.
+
+`play()` used to write the option there, and so (F57):
+
+- **G2.** A start that raised (a failed PlaybackInfo) or was cancelled left
+  its header installed under the item still playing. If that item's subtitle
+  was on another host -- the very reason its own header had been withheld --
+  picking that subtitle sent our token there.
+- **G3.** Two overlapping starts: the second installed its header while the
+  first, withheld for the same reason, was still loading.
+
+So `play()` writes nothing. `_play_media` calls `_install_auth_header` under
+`_lock`, after `_ensure_mpv` (so on the handle that will load the URL, a
+re-created one included) and before the file is handed over. A start that
+never reaches a load never touches the option; one that does writes it in
+load order, serialised with every other load and with the subtitle
+selection paths, which take `_lock` too.
+
+`tests/test_auth_header_lifecycle.py` pins that `play()` writes nothing on
+any path and drives G2 and G3; `tests/integration/test_auth_header_at_load.py`
+pins the real `_play_media`'s half against the journaled fake mpv.
+
+## 2d. Status of F57, and what is not settled
+
+**Remediated and regression-tested:** G1 (section 2b), G2 and G3 (section
+2c). That is a claim about those three paths. It is **not** a claim that
+every way the token could reach another host is closed; two are open and
+need investigation against a real mpv, which the tests above do not drive:
+
+- **Asynchronous `sub-add`.** mpv runs it on its own thread. A sidecar the
+  playing item queued *just* before the next load writes the header could, in
+  principle, open its connection after that write; the load's `loadfile` then
+  aborts it. The window is the gap between mpv accepting the command and
+  opening the connection, not a whole PlaybackInfo round trip. Not measured.
+- **Redirects followed by mpv.** Read from FFmpeg's HTTP protocol, not
+  observed: a custom header set through `http-header-fields` appears to be
+  re-sent to a redirect target whatever its origin. Every URL the header is
+  installed for is same-origin, so reaching another host needs our server, or
+  a reverse proxy in front of it, to redirect there. The requests this client
+  makes itself are not affected: `requests` drops `Authorization` on a
+  redirect to another host, a port change or https-to-http.
 
 ## 3. The invariant across both
 

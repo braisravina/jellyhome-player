@@ -118,6 +118,7 @@ def _pm():
     def play_media(video, url, *a, **kw):
         # The two things the real one does that matter here: the stream is
         # opened, and every sidecar may be added (the user can pick any).
+        url = pm._install_auth_header(video, url)   # as the real one does
         pm._play_epoch += 1
         pm._video = video
         pm._pending_subs = {}

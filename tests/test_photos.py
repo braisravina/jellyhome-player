@@ -430,11 +430,24 @@ class AuthHeaderTest(unittest.TestCase):
 
         pm = PlayerManager.__new__(PlayerManager)
         pm._player = type("P", (), {})()
-        # A live mpv: the method declines outright on a dead handle, because
+        # A live mpv: both halves decline outright on a dead handle, because
         # writing a property to a destroyed libmpv segfaults rather than
-        # raising (see the guard in _apply_auth_headers).
+        # raising (see the guards in _decide_auth_header and
+        # _install_auth_header).
         pm._mpv_alive = True
         return pm
+
+    @staticmethod
+    def _apply(pm, video):
+        """What a start does with the header, in its two halves: decided
+        before the url (`play()`), written at the load (`_play_media`, under
+        `_lock`). True if mpv ended up carrying it."""
+        from jellyfin_mpv_shim.player import PlayerManager
+
+        video.auth_via_header = PlayerManager._decide_auth_header(pm, video)
+        PlayerManager._install_auth_header(pm, video,
+                                           "https://example.com/stream")
+        return video.auth_via_header
 
     def _video(self, token="T0KEN", raises=False):
         item = {"Type": "Movie", "Name": "M"}
@@ -470,13 +483,13 @@ class AuthHeaderTest(unittest.TestCase):
 
         video = self._with_subs("https://opensubtitles.example/x.srt")
         self.assertFalse(
-            PlayerManager._apply_auth_headers(self._pm(), video))
+            self._apply(self._pm(), video))
 
     def test_a_subtitle_on_our_own_server_does_not(self):
         from jellyfin_mpv_shim.player import PlayerManager
 
         video = self._with_subs("https://example.com/subs/2.srt")
-        self.assertTrue(PlayerManager._apply_auth_headers(self._pm(), video))
+        self.assertTrue(self._apply(self._pm(), video))
 
     def test_a_local_subtitle_path_does_not(self):
         """Most external subtitles are files on the server's disk; only an
@@ -484,7 +497,7 @@ class AuthHeaderTest(unittest.TestCase):
         from jellyfin_mpv_shim.player import PlayerManager
 
         video = self._with_subs("/media/movie/movie.en.srt")
-        self.assertTrue(PlayerManager._apply_auth_headers(self._pm(), video))
+        self.assertTrue(self._apply(self._pm(), video))
 
     def test_the_check_is_answerable_before_playbackinfo(self):
         """It has to be: the header decides whether the stream URL carries a
@@ -500,7 +513,7 @@ class AuthHeaderTest(unittest.TestCase):
 
         pm = self._pm()
         video = self._video()
-        self.assertTrue(PlayerManager._apply_auth_headers(pm, video))
+        self.assertTrue(self._apply(pm, video))
         sent = pm._player.http_header_fields
         self.assertEqual(len(sent), 1)
         self.assertTrue(sent[0].startswith("Authorization: MediaBrowser "))
@@ -521,10 +534,10 @@ class AuthHeaderTest(unittest.TestCase):
 
         pm = self._pm()
         self.assertTrue(
-            PlayerManager._apply_auth_headers(pm, self._video()))
+            self._apply(pm, self._video()))
         self.assertTrue(pm._player.http_header_fields, "no header to leak")
         video = self._with_subs("https://opensubtitles.example/x.srt")
-        self.assertFalse(PlayerManager._apply_auth_headers(pm, video))
+        self.assertFalse(self._apply(pm, video))
         self.assertEqual(pm._player.http_header_fields, [],
                          "mpv still holds the previous item's token")
 
@@ -548,14 +561,15 @@ class AuthHeaderTest(unittest.TestCase):
 
         pm._player = _Dead()
         self.assertFalse(
-            PlayerManager._apply_auth_headers(pm, self._video()),
+            self._apply(pm, self._video()),
             "claimed a header a dead mpv never took")
         self.assertEqual(touched, [], "wrote to a destroyed mpv handle")
 
     def test_every_refusal_path_clears_it(self):
-        """Swept rather than spot-checked: the clear is at the top for
-        exactly this reason, so a refusal added later cannot reintroduce
-        the leak by forgetting to clear on its way out."""
+        """Swept rather than spot-checked: the clear is the fall-through of
+        `_install_auth_header` for exactly this reason, so a refusal added
+        later cannot reintroduce the leak by forgetting to clear on its way
+        out."""
         from jellyfin_mpv_shim.player import PlayerManager
 
         refusals = {
@@ -567,9 +581,9 @@ class AuthHeaderTest(unittest.TestCase):
         }
         for why, make in refusals.items():
             pm = self._pm()
-            PlayerManager._apply_auth_headers(pm, self._video())
+            self._apply(pm, self._video())
             self.assertFalse(
-                PlayerManager._apply_auth_headers(pm, make()),
+                self._apply(pm, make()),
                 "%s should have been refused" % why)
             self.assertEqual(pm._player.http_header_fields, [],
                              "a token survived the %r refusal" % why)
@@ -579,14 +593,14 @@ class AuthHeaderTest(unittest.TestCase):
         from jellyfin_mpv_shim.player import PlayerManager
 
         self.assertFalse(
-            PlayerManager._apply_auth_headers(self._pm(), self._video(token="")))
+            self._apply(self._pm(), self._video(token="")))
 
     def test_a_broken_header_falls_back_rather_than_raising(self):
         """mpv has had http-header-fields for over a decade, so this should
         not happen -- but the cost of being wrong is that nothing plays."""
         from jellyfin_mpv_shim.player import PlayerManager
 
-        self.assertFalse(PlayerManager._apply_auth_headers(
+        self.assertFalse(self._apply(
             self._pm(), self._video(raises=True)))
 
     def test_mpv_refusing_the_option_falls_back(self):
@@ -599,7 +613,7 @@ class AuthHeaderTest(unittest.TestCase):
                 raise RuntimeError("no such option")
 
         pm._player = _P()
-        self.assertFalse(PlayerManager._apply_auth_headers(pm, self._video()))
+        self.assertFalse(self._apply(pm, self._video()))
 
     def test_the_url_drops_the_token_once_the_header_is_set(self):
         video = self._video()
