@@ -74,6 +74,8 @@ PER_BACKEND_FAKE = [
     # Where in that start the auth header is written (F57): the same load
     # wait, so the same per-backend split.
     "tests.integration.test_auth_header_at_load",
+    # ytdl switched off on every new handle, before anything loads (F57).
+    "tests.integration.test_ytdl_fallback_off",
     "tests.integration.test_keyboard_controls",
     "tests.integration.test_lifecycle",
     "tests.integration.test_mpv_lifecycle",
@@ -100,6 +102,9 @@ PER_BACKEND_REAL = [
     # types on the way -- and a refused write is caught and logged at debug,
     # so the setting reads as applied either way.
     "tests.integration.test_realmpv_picture",
+    # Headless (vo=null): that the runtime ytdl=no really stops mpv running
+    # yt-dlp, against a user mpv.conf asking for it (F57).
+    "tests.integration.test_realmpv_ytdl",
     # The Settings screen against the REAL config module and a REAL gateway.
     # The fast suite drives it through a five-setting stand-in that answers
     # everything; the dynamic parts (the audio device list, which the

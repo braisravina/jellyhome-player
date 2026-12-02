@@ -1264,6 +1264,41 @@ class PlayerManager(AudioMixin, ReportingMixin, WindowMixin):
         )
         self._terminate_thread.start()
 
+    def _disable_ytdl_fallback(self):
+        """Switch off mpv's ytdl_hook on this handle (F57).
+
+        mpv's built-in ``ytdl_hook`` runs ``yt-dlp`` on any ``http(s)`` URL
+        mpv fails to open (its ``on_load_fail`` hook), with that URL on the
+        command line. When the auth header is off, our stream URL carries
+        ``ApiKey=``, so a failed load put the access token in a subprocess's
+        argv -- readable by any local user -- and had yt-dlp request it
+        again. Nothing this app plays needs it: remote trailers open in the
+        browser, and Jellyfin media is plain HTTP.
+
+        A **runtime write, not a construction option**, because only the
+        write is reliable. The player constructs mpv with ``config=yes``, and
+        on libmpv the user's ``mpv.conf`` overrides construction options, so a
+        ``ytdl=yes`` there beat a construction ``ytdl=no``; jsonipc passes
+        construction options on the command line, which beats ``mpv.conf``.
+        A write after construction lands after ``mpv.conf`` on both, and mpv
+        unloads the hook. Measured on mpv 0.40, both backends, with a user
+        ``mpv.conf`` saying ``ytdl=yes``: yt-dlp never ran
+        (docs/auth-headers.md section 2e).
+
+        Never raises: a handle that refuses the write is logged, since the
+        protection cannot then be claimed, and the start goes on.
+        """
+        try:
+            self._player.ytdl = False
+            enabled = self._player.ytdl
+        except Exception:
+            log.warning("Could not switch off mpv's ytdl fallback; a failed "
+                        "load may run yt-dlp.", exc_info=True)
+            return
+        if enabled:
+            log.warning("mpv still reports ytdl enabled after switching it "
+                        "off; a failed load may run yt-dlp.")
+
     def _configure_new_mpv(self, osc_style):
         """Everything `_init_mpv` does to a handle once it exists."""
         if is_using_ext_mpv:
@@ -1272,6 +1307,9 @@ class PlayerManager(AudioMixin, ReportingMixin, WindowMixin):
             # successor. See _on_ipc_closed.
             self._player.quit_callback = functools.partial(
                 self._on_ipc_closed, self._player)
+
+        # Before anything can be loaded into this handle.
+        self._disable_ytdl_fallback()
 
         # **Before anything else touches this handle.** The shader pack is the
         # reason: `OSDMenu` / `menu.update_player` below construct a

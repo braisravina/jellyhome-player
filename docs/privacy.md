@@ -82,9 +82,16 @@ counts as Local for bandwidth but is not trusted for direct paths. `/System/Endp
 * Certificate verification is on unless you set `ignore_ssl_cert`. A server typed without a scheme now defaults to
   `https://` unless it looks like a home-network address (private IP, `localhost`, dotless or `.local`/`.lan`
   names), so a public domain is never silently contacted over plain HTTP.
+* mpv's automatic **yt-dlp fallback is switched off** for the player's mpv. mpv would otherwise run `yt-dlp` on any
+  stream it fails to open, with the stream URL, which can carry your access token, on its command line. JellyHome
+  turns it off after your `mpv.conf` is read, so `ytdl=yes` there does not turn it back on; a script of your own
+  that re-enables it while mpv runs can. See `docs/auth-headers.md` section 2e.
 
 ## 4. Remaining risks
 
 Plaintext token storage; `http://` LAN servers send credentials unencrypted on your LAN; your Jellyfin server can
 name URLs that your machine will fetch (artwork) and, if you enable direct paths, files; shell-command hooks in
-`conf.json` run with your privileges (they are your configuration); unsigned installers.
+`conf.json` run with your privileges (they are your configuration); unsigned installers. mpv sends the
+`Authorization` header on to wherever your server (or a proxy in front of it) redirects a stream or subtitle,
+and a subtitle request queued just before the next item loads can go out with that item's header; both are
+measured and not yet fixed (`docs/auth-headers.md` section 2d).

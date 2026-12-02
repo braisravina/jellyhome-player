@@ -490,6 +490,9 @@ class FakeMPV:
         self.loop_file = "no"
         self.secondary_sid = "no"
         self.http_header_fields = []
+        # mpv's default; the player switches it off on every new handle
+        # (`_disable_ytdl_fallback`, F57).
+        self.ytdl = True
         self.audio_device = "auto"
         self.audio_channels = "auto-safe"
         self.audio_exclusive = False

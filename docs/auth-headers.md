@@ -142,22 +142,65 @@ pins the real `_play_media`'s half against the journaled fake mpv.
 ## 2d. Status of F57, and what is not settled
 
 **Remediated and regression-tested:** G1 (section 2b), G2 and G3 (section
-2c). That is a claim about those three paths. It is **not** a claim that
-every way the token could reach another host is closed; two are open and
-need investigation against a real mpv, which the tests above do not drive:
+2c), and the yt-dlp fallback (section 2e). That is a claim about those paths.
+It is **not** a claim that every way the token could reach another host is
+closed. Two are **confirmed and not yet remediated**, measured on 2026-12-02
+against real mpv 0.40 / FFmpeg 7.1 on both backends, offline:
 
-- **Asynchronous `sub-add`.** mpv runs it on its own thread. A sidecar the
-  playing item queued *just* before the next load writes the header could, in
-  principle, open its connection after that write; the load's `loadfile` then
-  aborts it. The window is the gap between mpv accepting the command and
-  opening the connection, not a whole PlaybackInfo round trip. Not measured.
-- **Redirects followed by mpv.** Read from FFmpeg's HTTP protocol, not
-  observed: a custom header set through `http-header-fields` appears to be
-  re-sent to a redirect target whatever its origin. Every URL the header is
-  installed for is same-origin, so reaching another host needs our server, or
-  a reverse proxy in front of it, to redirect there. The requests this client
-  makes itself are not affected: `requests` drops `Authorization` on a
-  redirect to another host, a port change or https-to-http.
+- **Redirects followed by mpv.** A header set through `http-header-fields` is
+  re-sent to the redirect target whatever its origin -- a different port or a
+  different host name, for the stream and for `sub-add` alike. Every URL the
+  header is installed for is same-origin, so reaching another host needs our
+  server, or a reverse proxy in front of it, to redirect there. A token in
+  the URL (`ApiKey=`) is not carried by mpv to the target; it arrives there
+  only if the redirect's `Location` itself contains it (a proxy echoing the
+  original URL into `?rd=`, for instance). The requests this client makes
+  itself are not affected: `requests` drops `Authorization` on a redirect to
+  another host, a port change or https-to-http.
+- **Asynchronous `sub-add`.** mpv reads `http-header-fields` when its worker
+  opens the connection, which is usually *after* `command_async` has
+  returned. A foreign sidecar queued immediately before the next load writes
+  the header went out with it (200 of 200 on libmpv, 199 of 200 on jsonipc);
+  with a gap of 1 ms or more it never did (0 of 50 at each of 1, 5, 20 and
+  100 ms). **The next `loadfile` is not a mitigation:** it aborts only
+  requests not yet sent, and every request that did go out after the write
+  carried the token. A request already in flight has already sent its
+  headers when it is aborted.
+
+## 2e. mpv's yt-dlp fallback is switched off
+
+mpv's built-in `ytdl_hook` runs `yt-dlp` on any `http(s)` URL mpv fails to
+open, with the URL on its command line. With the header off, our stream URL
+carries `ApiKey=`, so a failed load put the token in a subprocess's argv,
+readable by any local user, and had yt-dlp request it again. Measured on
+mpv 0.40 with a stand-in yt-dlp that recorded only whether the token was in
+its arguments: it was.
+
+`PlayerManager._disable_ytdl_fallback` writes `ytdl=no` on every new mpv
+handle (`_configure_new_mpv`), before anything is loaded into it. Nothing the
+app plays needs the hook: remote trailers open in the browser.
+
+**A runtime write, because the construction option is not reliable.** The
+player constructs mpv with `config=yes`. On libmpv the user's `mpv.conf`
+overrides construction options, so `ytdl=yes` there beat a construction
+`ytdl=no`; jsonipc passes construction options on mpv's command line, which
+beats `mpv.conf`. A write after construction lands after `mpv.conf` on both
+and unloads the hook. Measured on both backends with a user `mpv.conf` saying
+`ytdl=yes`, and with an auto-profile turning it back on when a file loads: the
+stand-in never ran, while HTTP playback, a same-origin sidecar and a local
+file all still played.
+
+What it does not cover, and is known not to:
+
+- **A user script or `input.conf` binding that turns `ytdl` back on** while
+  mpv is running. Those run the user's own code, inside the same mpv, and
+  are theirs to configure.
+- **A write mpv refuses, or a handle that still reports `ytdl` on**, is
+  logged as a warning and playback goes on. The protection is not claimed in
+  that case, but it is not enforced either: a start is not refused over it.
+- **Measured only on mpv 0.40, on Linux** (libmpv and the external-mpv
+  backend). The mpv builds packaged for Windows and macOS have not been
+  tested against it yet.
 
 ## 3. The invariant across both
 
