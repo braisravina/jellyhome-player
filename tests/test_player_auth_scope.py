@@ -1,7 +1,7 @@
 """The Jellyfin access token must not reach a host that is not the server.
 
-``--http-header-fields`` is a **global** mpv option: it applies to every HTTP
-request mpv makes. ``Video.foreign_subtitle_hosts`` already refuses the header
+The header mpv is given applies to every HTTP request it makes for the file
+(a per-file ``http-header-fields``). ``Video.foreign_subtitle_hosts`` already refuses the header
 when a subtitle is hosted elsewhere -- but the *media* host was never checked,
 and with ``direct_paths`` an HTTP ``.strm`` source (or an http path
 substitution) is returned by ``_get_url_from_source`` unchanged. Playing one
@@ -34,6 +34,8 @@ from types import SimpleNamespace as NS
 from unittest import mock
 
 sys.argv = [sys.argv[0]]      # importing the shim reaches args.get_args()
+
+from tests._perfile_mpv import PerFileHeaders, load_like_play_media  # noqa: E402
 
 SERVER = "https://jellyfin.example.invalid"
 TOKEN = "SYNTHETIC_TEST_TOKEN"
@@ -73,9 +75,9 @@ def _video(source, streams=None):
     return v
 
 
-class _FakePlayer:
+class _FakePlayer(PerFileHeaders):
     def __init__(self):
-        self.http_header_fields = ["stale: from the previous item"]
+        self._perfile_init(["stale: from the previous item"])
 
 
 def _pm():
@@ -94,10 +96,10 @@ def _pm():
     # A real PlayerManager always has one; CLI mode sets it None.
     pm.menu = None
     pm.played = []
-    # What the real _play_media does first with the url: write the header
-    # decision into mpv (under `_lock`, after `_ensure_mpv`).
+    # What the real _play_media does with the url (under `_lock`, after
+    # `_ensure_mpv`): hand mpv the file with this load's credential.
     pm._play_media = lambda video, url, *a, **kw: pm.played.append(
-        pm._install_auth_header(video, url))
+        load_like_play_media(pm, video, url))
     return pm
 
 
@@ -124,8 +126,8 @@ class ForeignMediaHostTest(unittest.TestCase):
         self.assertFalse(v.auth_via_header)
 
     def test_the_stale_header_from_the_previous_item_is_cleared(self):
-        """http-header-fields outlives the item it was set for, so declining
-        to set one is not enough -- the last item's has to go."""
+        """The previous file's header is not in force for this one: a file
+        loaded without the per-file option gets none of it."""
         v = _video(self.FOREIGN)
         pm = _pm()
         with mock.patch("jellyfin_mpv_shim.media.settings.direct_paths", True):
@@ -192,7 +194,7 @@ class ForeignMediaHostTest(unittest.TestCase):
         pm = _pm()
         pm.seen = []
         pm._play_media = lambda video, url, *a, **k: (
-            pm._install_auth_header(video, url),
+            load_like_play_media(pm, video, url),
             pm.seen.append((video.subtitle_url.get(2), _headers(pm))))
         return v, pm
 

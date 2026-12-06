@@ -490,6 +490,12 @@ class FakeMPV:
         self.loop_file = "no"
         self.secondary_sid = "no"
         self.http_header_fields = []
+        # The header the loaded file carries as its own option, the way real
+        # mpv scopes `loadfile ... -1 http-header-fields=...` (the player
+        # never writes the global one above; docs/auth-headers.md 2c).
+        # `_refuse_per_file` rejects that loadfile, as mpv < 0.38 does.
+        self._file_header_fields = []
+        self._refuse_per_file = False
         # mpv's default; the player switches it off on every new handle
         # (`_disable_ytdl_fallback`, F57).
         self.ytdl = True
@@ -741,6 +747,8 @@ class FakeMPV:
     def command(self, *args):
         if self.fail_with is not None:
             raise self.fail_with
+        if len(args) == 5 and args[0] == "loadfile":
+            return self._load_with_file_header(args)
         self.commands.append(args)
         self._journal.record("mpv", "cmd", args[0] if args else "",
                              " ".join(str(a) for a in args[1:]) or _UNSET)
@@ -778,7 +786,33 @@ class FakeMPV:
     def _disable_section(self, name):
         self._enabled = [n for n in self._enabled if n != name]
 
+    def _load_with_file_header(self, args):
+        """``loadfile <url> replace -1 http-header-fields=%N%...``: the file
+        and its own header. Journalled as ``mpv.file-header=[...]`` then the
+        same ``mpv.play`` a plain load records. The options string itself is
+        kept out of ``commands`` and the journal -- it is the token."""
+        if self._refuse_per_file:
+            raise RuntimeError("Invalid parameter")
+        from tests._perfile_mpv import decode_option
+
+        if args[2:4] != ("replace", -1):
+            raise RuntimeError("Invalid parameter")
+        fields = decode_option(args[4])
+        self.commands.append(("loadfile", args[1], "replace", -1,
+                              "<per-file http-header-fields>"))
+        self._journal.record("mpv", "file-header", None, fields)
+        self._play(args[1], fields)
+
+    def file_header_fields(self):
+        """The header the loaded file carries: what mpv sends with this
+        file's stream and every sidecar added while it plays."""
+        return list(self._file_header_fields)
+
     def play(self, url):
+        self._play(url, [])
+
+    def _play(self, url, fields):
+        self._file_header_fields = list(fields)
         self._journal.record("mpv", "play", url)
         self.played.append(url)
         # A real play() clears the aborted/idle state; duration becomes known
@@ -1391,6 +1425,12 @@ def build_player(player_module, video=None, test=None):
     pm._load_error_detail = None
     pm._load_generation = 0
     pm._start_in_progress = False
+    # What `_configure_new_mpv` does to every new mpv before it is published:
+    # empty the inherited global http-header-fields and record the handle as
+    # verified, without which `_play_media` refuses to load (F57). The real
+    # method, so its write is journalled like any other.
+    pm._headers_cleared_on = None
+    pm._clear_inherited_headers()
     pm._failed_playback = None
     pm._session_ready = Event()
     pm._last_ui_seek_time = 0.0

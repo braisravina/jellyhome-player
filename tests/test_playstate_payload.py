@@ -1281,7 +1281,7 @@ class LoopFileNeverOutlivesAudioTest(unittest.TestCase):
     #: `loop-file`, so a looser match found the comment instead of the line
     #: and the test measured the wording rather than the order.
     WRITE = "\n            self._player.loop_file ="
-    PLAY = "\n                self._player.play(self.url)"
+    PLAY = "\n                self.url = self._load_file(video, self.url, auth_header)"
     RETURN = "\n        if not loaded:"
 
     def _src(self):

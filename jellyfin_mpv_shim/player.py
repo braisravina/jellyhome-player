@@ -263,6 +263,26 @@ def bound_ipc_replies(seconds=IPC_TEARDOWN_TIMEOUT):
 
 
 
+def per_file_header_option(fields):
+    """``loadfile``'s options argument setting ``http-header-fields`` to
+    ``fields`` for that one file.
+
+    Two layers of mpv parsing to get through, and the Authorization header
+    contains the separator of both (``Client="..", Device="..", ...``):
+
+    * ``http-header-fields`` is a string list split on ``,``. mpv keeps a
+      comma preceded by a backslash and drops that one backslash -- only the
+      one directly before a comma, so escaping commas alone is exact, a
+      backslash already there included.
+    * the options argument is a key-value list, also split on ``,``. Its
+      ``%<bytes>%`` prefix takes the value verbatim, so nothing inside it is
+      parsed again. The count is UTF-8 bytes, not characters: a device name
+      can be anything.
+    """
+    value = ",".join(f.replace(",", "\\,") for f in fields)
+    return "http-header-fields=%%%d%%%s" % (len(value.encode("utf-8")), value)
+
+
 def _source_height(video):
     """The video height of what is about to play, or None.
 
@@ -822,6 +842,10 @@ class PlayerManager(AudioMixin, ReportingMixin, WindowMixin):
         # wait actually needs.
         self._load_completed = Event()
         self._load_error_detail = None
+        #: The mpv handle whose inherited global ``http-header-fields`` was
+        #: cleared and read back empty (`_clear_inherited_headers`). A start
+        #: on any other handle is refused (F57; docs/auth-headers.md 2g).
+        self._headers_cleared_on = None
         self._load_generation = 0
         self._loading = False
         self._load_cancelled = False
@@ -1299,6 +1323,45 @@ class PlayerManager(AudioMixin, ReportingMixin, WindowMixin):
             log.warning("mpv still reports ytdl enabled after switching it "
                         "off; a failed load may run yt-dlp.")
 
+    def _clear_inherited_headers(self):
+        """Empty the global ``http-header-fields`` this handle inherited
+        from ``mpv.conf`` or its startup options, and check it took (F57).
+
+        The player never writes a credential there -- its own header goes
+        with each file (`_load_file`) -- but a value the user configured is
+        sent with every request mpv makes for a file loaded without a header
+        of ours, foreign subtitles included. The previous code overwrote it
+        at every load; per-file loading no longer does, so it is cleared
+        here, once per mpv. The only write of the global option, and only
+        ever with an empty list.
+
+        Called after construction, so after ``mpv.conf`` is applied on both
+        backends (as `_disable_ytdl_fallback` explains), and before the
+        handle is published, so before anything can be loaded. Every mpv,
+        re-created or reconnected, is built through here.
+
+        Never raises. A handle that is not verifiably clear is not recorded
+        in ``_headers_cleared_on``, and `_play_media` then refuses to load
+        anything into it. The values themselves are never logged: they may
+        be the user's credentials.
+        """
+        player = self._player
+        self._headers_cleared_on = None
+        try:
+            player.http_header_fields = []
+        except Exception:
+            log.debug("could not clear mpv's http-header-fields")
+        try:
+            remaining = player.http_header_fields
+        except Exception:
+            remaining = None
+        if remaining == []:
+            self._headers_cleared_on = player
+            return
+        log.error("mpv still has global http-header-fields from its "
+                  "configuration after clearing them; Jellyfin playback is "
+                  "refused on this mpv so they cannot reach another server.")
+
     def _configure_new_mpv(self, osc_style):
         """Everything `_init_mpv` does to a handle once it exists."""
         if is_using_ext_mpv:
@@ -1310,6 +1373,7 @@ class PlayerManager(AudioMixin, ReportingMixin, WindowMixin):
 
         # Before anything can be loaded into this handle.
         self._disable_ytdl_fallback()
+        self._clear_inherited_headers()
 
         # **Before anything else touches this handle.** The shader pack is the
         # reason: `OSDMenu` / `menu.update_player` below construct a
@@ -2882,10 +2946,11 @@ class PlayerManager(AudioMixin, ReportingMixin, WindowMixin):
         try:
             # BEFORE the url is built: whether the header will be used
             # decides whether the url has to carry the token itself. Only
-            # DECIDED here -- nothing is written to mpv until `_play_media`
-            # holds `_lock` and is about to load (`_install_auth_header`), so
-            # a start that fails, is cancelled, or is overtaken never touches
-            # the option the playing item is relying on (F57).
+            # DECIDED here -- nothing reaches mpv until `_play_media` holds
+            # `_lock` and loads the file, with the header as that file's own
+            # option (`_load_file`), so a start that fails, is cancelled, or
+            # is overtaken never touches what the playing item relies on
+            # (F57).
             video.auth_via_header = self._decide_auth_header(video)
             # Also before the url: the aid handed to PlaybackInfo is what the
             # server bakes into a transcode, so a track settled afterwards
@@ -2910,8 +2975,8 @@ class PlayerManager(AudioMixin, ReportingMixin, WindowMixin):
             # order is deliberate in both directions and neither half can move:
             # the decision has to precede the url so the url knows whether to
             # carry a token, and the origin check has to follow it. A refusal
-            # here is only the decision changing: `_install_auth_header`
-            # writes the outcome, whatever it is, at the load.
+            # here is only the decision changing: `_play_media` acts on the
+            # outcome, whatever it is, at the load.
             if video.auth_via_header and not same_origin(
                     url, video.client.config.data.get("auth.server")):
                 # A direct path to somebody else's host: an http `.strm`
@@ -3002,14 +3067,14 @@ class PlayerManager(AudioMixin, ReportingMixin, WindowMixin):
         Returns False rather than raising, and the url then carries its own
         token; the cost of being wrong is that nothing plays at all.
 
-        Only a decision, because ``http-header-fields`` is a global,
-        persistent option (docs/mpv-backends.md section 6) and this runs
-        outside ``_lock``, before the start is committed. Writing it here
-        changed the option the *playing* item relies on: a start that then
-        failed or was cancelled left it installed under an item whose
-        subtitle is on another host, and two overlapping starts could
-        install it while the first was still loading (F57). The write is
-        ``_install_auth_header``, under ``_lock``, at the load.
+        Only a decision, because this runs outside ``_lock``, before the
+        start is committed. The header used to be a write of the global
+        ``http-header-fields`` made here, which changed what the *playing*
+        item relied on: a start that then failed or was cancelled left it
+        installed under an item whose subtitle is on another host, and two
+        overlapping starts could install it while the first was still
+        loading (F57). Now it reaches mpv only as the new file's own
+        per-file option, in ``_load_file``, under ``_lock``, at the load.
         """
         if not self._mpv_alive:
             # mpv is DOWN -- idle-quit, a crash, a window the user closed --
@@ -3038,65 +3103,94 @@ class PlayerManager(AudioMixin, ReportingMixin, WindowMixin):
                       exc_info=True)
             foreign = {"unknown"}
         if foreign:
-            # http-header-fields is GLOBAL: mpv would send this token to
+            # Even per-file, the header covers every request mpv makes for
+            # the file, its sub-adds included: mpv would send this token to
             # whoever hosts that subtitle. There is no per-URL header option,
-            # so the only safe answer is to not set it at all and let the
-            # stream URL carry its own token, which is where it was before.
+            # so the only safe answer is not to give the file the header at
+            # all and let the stream URL carry its own token.
             log.info("Not sending the auth header to mpv: this item has a "
                      "subtitle on %s, and the option is not per-URL.",
                      ", ".join(sorted(str(h) for h in foreign)))
             return False
         return True
 
-    def _install_auth_header(self, video, url):
-        """Write this start's header decision into mpv. Returns the url to
-        load, which gains a token if the header could not be installed.
+    def _auth_header_for_load(self, video, url):
+        """This load's credential: ``(url, header)``. **Writes nothing to
+        mpv** -- the header, if any, travels with the file itself
+        (``_load_file``).
 
-        Called by ``_play_media`` under ``_lock``, after ``_ensure_mpv`` and
-        before the load, so the option changes only when the item it
-        describes is actually replacing the one that is playing, and in the
-        order the loads happen (F57).
+        ``header`` is the ``Authorization`` line for this file, or None. With
+        None the url carries its own token where it needs one: a start that
+        decided "header" but can no longer build one (the token went away
+        since the decision) falls back the way decision A would have -- our
+        own url and sidecars take ``ApiKey``, anything on another origin is
+        left alone.
 
-        **Every outcome writes.** The option is global and holds the previous
-        item's answer; "no header" has to mean clearing it, not declining to
-        set it -- which is why the empty write is the fall-through, covering
-        every path past the install, including the ones nobody has written
-        yet.
-
-        mpv refusing the option is the one "no" that can only be learnt
-        here, after the url was built without a token. So it falls back the
-        way decision A would have: our own url and sidecars take ``ApiKey``,
-        anything on another origin is left alone.
+        Called by ``_play_media`` under ``_lock``, after ``_ensure_mpv``, so
+        a start that fails, is cancelled or is overtaken never reaches it
+        (F57, G2/G3).
         """
-        if getattr(video, "auth_via_header", False):
-            header = None
-            try:
-                header = video.client.http._get_authenication_header()
-            except Exception:
-                log.debug("could not build an auth header", exc_info=True)
-            if (self._mpv_alive and header and "Token=" in header):
-                try:
-                    self._player.http_header_fields = [
-                        "Authorization: " + header]
-                    return url
-                except Exception:
-                    log.warning("mpv would not take http-header-fields; "
-                                "falling back to a token in the URL",
-                                exc_info=True)
-            video.auth_via_header = False
-            try:
-                url = video.authorize_url(url)
-                video.reauthorize_sidecars()
-            except Exception:
-                log.debug("could not put a token in the urls", exc_info=True)
-        if not self._mpv_alive:
-            # Nothing to clear on a handle that is gone, and a property write
-            # on a destroyed libmpv handle takes the process with it.
+        if not getattr(video, "auth_via_header", False):
+            return url, None
+        header = None
+        try:
+            header = video.client.http._get_authenication_header()
+        except Exception:
+            log.debug("could not build an auth header", exc_info=True)
+        if self._mpv_alive and header and "Token=" in header:
+            return url, "Authorization: " + header
+        return self._fall_back_to_url_token(video, url), None
+
+    @staticmethod
+    def _fall_back_to_url_token(video, url):
+        """The header is off after all: our own url and sidecars take
+        ``ApiKey`` (``authorize_url`` and ``reauthorize_sidecars`` are both
+        same-origin-gated). Returns the url to load."""
+        video.auth_via_header = False
+        try:
+            url = video.authorize_url(url)
+            video.reauthorize_sidecars()
+        except Exception:
+            log.debug("could not put a token in the urls", exc_info=True)
+        return url
+
+    def _load_file(self, video, url, header):
+        """Hand mpv the file, with ``header`` as a **per-file** option.
+        Returns the url actually loaded.
+
+        ``loadfile <url> replace -1 http-header-fields=...`` sets the option
+        for that playlist entry only: mpv applies it when the file starts and
+        restores the global value when it ends. So the token covers this
+        file's stream and the sidecars added while it plays, and is never in
+        force for anything queued before it -- a ``sub-add`` the previous
+        item left pending opens with the previous item's answer, however the
+        two interleave (F57; docs/auth-headers.md section 2c). The global
+        ``http-header-fields`` never carries it: its only write is the empty
+        list `_clear_inherited_headers` puts there when mpv is built.
+
+        The ``index`` argument is mpv 0.38+. An older mpv rejects the
+        command's shape synchronously, before anything is loaded, and that
+        falls back to a token in our own url -- never to the global option.
+        An option mpv accepts but cannot apply is only a warning when the
+        file starts: the file then opens with no credential and fails with a
+        401, which is closed, not open (docs/auth-headers.md section 2f).
+        """
+        if header is None:
+            self._player.play(url)
             return url
         try:
-            self._player.http_header_fields = []
+            self._player.command("loadfile", url, "replace", -1,
+                                 per_file_header_option([header]))
+            return url
+        except _mpv_errors:
+            raise                 # mpv is gone; the caller handles that
         except Exception:
-            log.debug("could not clear http-header-fields", exc_info=True)
+            # Never the exception text: libmpv and jsonipc can echo the
+            # command's arguments, which hold the token.
+            log.warning("mpv would not take a per-file http-header-fields; "
+                        "falling back to a token in the URL")
+        url = self._fall_back_to_url_token(video, url)
+        self._player.play(url)
         return url
 
     #: How long a start will wait for the shader library lookup before going
@@ -3216,10 +3310,10 @@ class PlayerManager(AudioMixin, ReportingMixin, WindowMixin):
         self._ensure_mpv()
         # Here and nowhere earlier: under `_lock`, on the handle that will
         # load this url (a re-created mpv included), and only once this
-        # start has got as far as replacing what is playing. A start that
-        # failed, was cancelled, or is overtaken by another never wrote the
-        # global option at all (F57; docs/auth-headers.md section 2c).
-        url = self._install_auth_header(video, url)
+        # start has got as far as replacing what is playing. The header is
+        # not written anywhere: it goes to mpv inside this file's own
+        # loadfile, below (F57; docs/auth-headers.md section 2c).
+        url, auth_header = self._auth_header_for_load(video, url)
 
         self.pause_ignore = True
         self.do_not_handle_pause = True
@@ -3420,6 +3514,15 @@ class PlayerManager(AudioMixin, ReportingMixin, WindowMixin):
                 # Cancelled while the url was still being resolved — don't
                 # hand mpv a file only to stop it a moment later.
                 loaded = False
+            elif self._headers_cleared_on is not self._player:
+                # Fail closed: this mpv may still send HTTP headers from its
+                # configuration to every server it contacts, foreign ones
+                # included (_clear_inherited_headers). Nothing is loaded; it
+                # is reported as a failed load.
+                self._load_error_detail = (
+                    "mpv kept HTTP headers from its configuration")
+                self._load_failed.set()
+                loaded = False
             else:
                 # Held paused until the start is finished; the unconditional
                 # set_paused() at the end of this method releases it. mpv
@@ -3436,7 +3539,7 @@ class PlayerManager(AudioMixin, ReportingMixin, WindowMixin):
                     except _mpv_errors:
                         log.debug("could not hold the load paused",
                                   exc_info=True)
-                self._player.play(self.url)
+                self.url = self._load_file(video, self.url, auth_header)
                 loaded = wait_property(
                     self._player,
                     "duration",

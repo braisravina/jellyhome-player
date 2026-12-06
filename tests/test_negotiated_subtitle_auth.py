@@ -1,7 +1,8 @@
 """The access token must not follow a subtitle the server names only during
 negotiation (F57, path G1).
 
-``--http-header-fields`` is a **global** mpv option. Decision A
+The header mpv is given covers every request it makes for the file, its
+``sub-add`` sidecars included (a per-file ``http-header-fields``). Decision A
 (``foreign_subtitle_hosts``) reads the *item*, because it has to run before
 the stream url exists -- but ``sub-add`` fetches ``video.subtitle_url``, which
 ``map_streams`` builds from the *PlaybackInfo* source. A subtitle only the
@@ -10,7 +11,8 @@ the pre-check, and the header went out to its host.
 
 These tests drive the real ``play()`` -> ``get_playback_url()`` ->
 ``map_streams()`` -> ``_get_url_from_source()`` chain against a fake mpv that
-records the global header at the moment each request is made. Synthetic
+records the header in force -- the loaded file's -- at the moment each
+request is made. Synthetic
 token, ``.invalid`` hosts, no network. See docs/auth-headers.md section 2b.
 """
 
@@ -30,6 +32,8 @@ from types import SimpleNamespace as NS
 from unittest import mock
 
 sys.argv = [sys.argv[0]]      # importing the shim reaches args.get_args()
+
+from tests._perfile_mpv import PerFileHeaders, load_like_play_media  # noqa: E402
 
 SERVER = "https://jellyfin.example.invalid"
 TOKEN = "SYNTHETIC_NEGOTIATION_TOKEN"
@@ -86,11 +90,11 @@ def _video(item_sources, pbi_sources):
     return v
 
 
-class _FakeMpv:
-    """Records the global header state at the moment each fetch starts."""
+class _FakeMpv(PerFileHeaders):
+    """Records the header in force at the moment each fetch starts."""
 
     def __init__(self):
-        self.http_header_fields = ["stale: from the previous item"]
+        self._perfile_init(["stale: from the previous item"])
         self.requests = []
 
     def command_async(self, cmd, url, *a, **kw):
@@ -118,7 +122,7 @@ def _pm():
     def play_media(video, url, *a, **kw):
         # The two things the real one does that matter here: the stream is
         # opened, and every sidecar may be added (the user can pick any).
-        url = pm._install_auth_header(video, url)   # as the real one does
+        url = load_like_play_media(pm, video, url)   # as the real one does
         pm._play_epoch += 1
         pm._video = video
         pm._pending_subs = {}

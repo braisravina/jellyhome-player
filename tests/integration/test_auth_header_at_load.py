@@ -1,13 +1,14 @@
-"""The real ``_play_media`` writes the auth header, under ``_lock``, before the
-file is handed over -- and a second start's write waits for the first load
-(F57, G2/G3).
+"""The real ``_play_media`` gives mpv the auth header with the file itself --
+the file's own ``http-header-fields``, never the global option -- under
+``_lock``, and a second start's load waits for the first (F57, G2/G3).
 
-``tests/test_auth_header_lifecycle.py`` pins that ``play()`` itself never
-writes ``http-header-fields`` and drives the failure and overlap paths
-against a stand-in load. What a stand-in cannot prove is that the real load
-does its half: these run the real ``_play_media`` against the journaled
-fake mpv. Synthetic token, ``.invalid`` hosts, no network. See
-docs/auth-headers.md section 2c.
+``tests/test_auth_header_lifecycle.py`` pins that ``play()`` itself gives mpv
+nothing and drives the failure and overlap paths against a stand-in load.
+What a stand-in cannot prove is that the real load does its half: these run
+the real ``_play_media`` against the journaled fake mpv. What real mpv does
+with a per-file header is measured by
+``tests/integration/test_realmpv_perfile_auth.py``. Synthetic token,
+``.invalid`` hosts, no network. See docs/auth-headers.md section 2c.
 """
 
 import os
@@ -29,7 +30,10 @@ player_module = h.import_player_with_fake_mpv()
 
 SERVER = "https://jellyfin.example.invalid"
 TOKEN = "SYNTHETIC_AT_LOAD_TOKEN"
-HEADER = "mpv.set:http_header_fields"
+GLOBAL = "mpv.set:http_header_fields"
+#: The one global write allowed: `_clear_inherited_headers` emptying it.
+CLEAR = GLOBAL + "=[]"
+FILE_HEADER = "mpv.file-header"
 
 
 def _client():
@@ -61,13 +65,13 @@ def _build(test):
     pm = h.build_player(player_module, test=test)
     pm.action_trigger = threading.Event()
     pm.timeline_trigger = threading.Event()
-    pm.lock_held_at_install = []
-    real = pm._install_auth_header
+    pm.lock_held_at_auth = []
+    real = pm._auth_header_for_load
 
-    def install(video, url):
-        pm.lock_held_at_install.append(pm._lock._is_owned())
+    def auth(video, url):
+        pm.lock_held_at_auth.append(pm._lock._is_owned())
         return real(video, url)
-    pm._install_auth_header = install
+    pm._auth_header_for_load = auth
     return pm
 
 
@@ -80,73 +84,161 @@ def _wait_for(predicate, timeout=5.0):
     return False
 
 
-class TheLoadWritesTheHeaderTest(unittest.TestCase):
+def _credential_writes(pm):
+    """Global http-header-fields writes other than the startup clear."""
+    return [e for e in pm.journal.entries(GLOBAL) if e != CLEAR]
 
-    def _start(self, video):
-        pm = _build(self)
+
+def _carried(pm):
+    return " ".join(pm._player.file_header_fields())
+
+
+class TheLoadCarriesTheHeaderTest(unittest.TestCase):
+
+    def _start(self, pm, video, url=None):
         timer = threading.Timer(
             0.05, lambda: pm._player.fire_property("duration", 100.0))
         timer.daemon = True
         timer.start()
         self.addCleanup(timer.cancel)
         with mock.patch.object(player_module.settings, "playback_timeout", 2):
-            pm._play_media(video, SERVER + "/Videos/%s/stream" % video.item_id,
-                           is_initial_play=True)
+            pm._play_media(video, url or SERVER + "/Videos/%s/stream"
+                           % video.item_id, is_initial_play=True)
         return pm
 
-    def test_it_is_written_before_the_file_is_handed_over(self):
-        pm = self._start(_video("A", with_header=True))
-        pm.journal.order(HEADER, "mpv.play")
-        self.assertIn(TOKEN, pm.journal.entries(HEADER)[-1])
-        self.assertEqual(pm.lock_held_at_install, [True])
+    def test_it_goes_with_the_file_and_nowhere_else(self):
+        pm = self._start(_build(self), _video("A", with_header=True))
+        pm.journal.order(FILE_HEADER, "mpv.play")
+        self.assertIn(TOKEN, pm.journal.entries(FILE_HEADER)[-1])
+        self.assertIn(TOKEN, _carried(pm))
+        self.assertEqual(_credential_writes(pm), [],
+                         "the global http-header-fields was written")
+        self.assertNotIn(TOKEN, " ".join(pm._player.http_header_fields))
+        self.assertNotIn("ApiKey", pm.journal.entries("mpv.play")[-1])
+        self.assertEqual(pm.lock_held_at_auth, [True])
 
-    def test_a_refusal_is_written_too_clearing_the_previous_one(self):
-        """The option is global: "no header" for this item has to clear what
-        the last one left, at this item's load."""
+    def test_a_refusal_loads_the_file_without_one(self):
+        """No header for this item: the file is loaded with none of its own,
+        so the previous file's is not in force for it -- and nothing has to
+        be cleared, because nothing global was ever set."""
         pm = _build(self)
-        pm._player.http_header_fields = ["Authorization: stale"]
+        self._start(pm, _video("A", with_header=True))
+        self.assertIn(TOKEN, _carried(pm))
         pm.journal.reset()
-        timer = threading.Timer(
-            0.05, lambda: pm._player.fire_property("duration", 100.0))
-        timer.daemon = True
-        timer.start()
-        self.addCleanup(timer.cancel)
-        with mock.patch.object(player_module.settings, "playback_timeout", 2):
-            pm._play_media(_video("A", with_header=False),
-                           SERVER + "/Videos/A/stream?ApiKey=x",
-                           is_initial_play=True)
-        pm.journal.order(HEADER + "=[]", "mpv.play")
-        self.assertEqual(pm._player.http_header_fields, [])
+        self._start(pm, _video("B", with_header=False),
+                    SERVER + "/Videos/B/stream?ApiKey=x")
+        self.assertEqual(pm.journal.count(FILE_HEADER), 0)
+        self.assertEqual(pm._player.file_header_fields(), [])
+        self.assertEqual(_credential_writes(pm), [])
 
     def test_mpv_refusing_it_hands_over_a_url_with_its_own_token(self):
         pm = _build(self)
-        real_set = type(pm._player).__setattr__
-
-        def refusing(obj, name, value):
-            if name == "http_header_fields" and value:
-                raise RuntimeError("no such option")
-            real_set(obj, name, value)
-        timer = threading.Timer(
-            0.05, lambda: pm._player.fire_property("duration", 100.0))
-        timer.daemon = True
-        timer.start()
-        self.addCleanup(timer.cancel)
+        pm._player._refuse_per_file = True
         video = _video("A", with_header=True)
-        with mock.patch.object(type(pm._player), "__setattr__", refusing), \
-                mock.patch.object(player_module.settings,
-                                  "playback_timeout", 2):
-            pm._play_media(video, SERVER + "/Videos/A/stream?static=true",
-                           is_initial_play=True)
+        self._start(pm, video, SERVER + "/Videos/A/stream?static=true")
         self.assertFalse(video.auth_via_header)
         played = pm.journal.entries("mpv.play")[-1]
         self.assertIn("ApiKey=" + TOKEN, played)
+        self.assertEqual(pm._player.file_header_fields(), [])
+        self.assertEqual(_credential_writes(pm), [],
+                         "a refused per-file header fell back to the global")
+
+    def test_a_dropped_connection_is_not_mistaken_for_a_refusal(self):
+        """mpv gone mid-command is the disconnect path's to handle; retrying
+        the load with a token in the url would only hide it."""
+        pm = _build(self)
+        video = _video("A", with_header=True)
+        dead = player_module._mpv_errors[0]("gone")
+        with mock.patch.object(pm._player, "_load_with_file_header",
+                               side_effect=dead):
+            with self.assertRaises(player_module._mpv_errors):
+                pm._load_file(video, SERVER + "/Videos/A/stream",
+                              "Authorization: " + 'MediaBrowser Token="%s"'
+                              % TOKEN)
+        self.assertTrue(video.auth_via_header)
+        self.assertEqual(pm.journal.count("mpv.play"), 0)
+
+
+class InheritedGlobalHeadersTest(unittest.TestCase):
+    """A global http-header-fields the user configured (mpv.conf, a startup
+    option) is emptied when the mpv is built, and a handle where that could
+    not be verified loads nothing (F57; docs/auth-headers.md section 2g)."""
+
+    USERS = 'Authorization: MediaBrowser Token="SYNTHETIC_USER_TOKEN"'
+
+    def _start(self, pm, video):
+        timer = threading.Timer(0.2, pm._player.fire_property,
+                                ("duration", 100.0))
+        timer.start()
+        self.addCleanup(timer.cancel)
+        with mock.patch.object(player_module.settings, "playback_timeout", 2):
+            pm._play_media(video, SERVER + "/Videos/%s/stream"
+                           % video.item_id, is_initial_play=True)
+
+    def test_the_build_clears_it_before_anything_loads(self):
+        pm = _build(self)
+        self.assertEqual(pm.journal.entries(GLOBAL), [CLEAR])
+        self.assertIs(pm._headers_cleared_on, pm._player)
+        self._start(pm, _video("A", with_header=False))
+        pm.journal.order(CLEAR, "mpv.play")
+
+    def test_an_inherited_value_is_gone(self):
+        pm = _build(self)
+        object.__setattr__(pm._player, "http_header_fields", [self.USERS])
+        pm._headers_cleared_on = None
+        pm._clear_inherited_headers()
+        self.assertEqual(pm._player.http_header_fields, [])
+        self.assertIs(pm._headers_cleared_on, pm._player)
+
+    def _refused(self, pm):
+        video = _video("A", with_header=True)
+        with self.assertLogs(player_module.log, "ERROR") as logs:
+            self._start(pm, video)
+        self.assertEqual(pm.journal.count("mpv.play"), 0, "a file was loaded")
+        self.assertEqual(pm.journal.count(FILE_HEADER), 0)
+        self.assertEqual(pm._failed_playback[0], video)
+        self.assertNotIn("SYNTHETIC", " ".join(logs.output))
+        return logs
+
+    def test_an_mpv_that_keeps_it_loads_nothing(self):
+        """The write is accepted but the value stays (a script putting it
+        back, say): nothing is loaded and the start fails as a failed load."""
+        pm = _build(self)
+        with mock.patch.object(type(pm._player), "http_header_fields",
+                               new_callable=mock.PropertyMock,
+                               return_value=[self.USERS], create=True):
+            pm._clear_inherited_headers()
+            self.assertIsNone(pm._headers_cleared_on)
+            self._refused(pm)
+
+    def test_an_mpv_that_rejects_the_write_loads_nothing(self):
+        pm = _build(self)
+        pm._headers_cleared_on = None
+        with mock.patch.object(type(pm._player), "http_header_fields",
+                               new_callable=mock.PropertyMock,
+                               side_effect=RuntimeError("rejected"),
+                               create=True):
+            pm._clear_inherited_headers()
+        self.assertIsNone(pm._headers_cleared_on)
+        self._refused(pm)
+
+    def test_a_new_mpv_is_not_covered_by_the_old_ones_clear(self):
+        """Verification is per handle: a re-created or reconnected mpv must
+        be cleared itself, which `_configure_new_mpv` does for every build."""
+        pm = _build(self)
+        old = pm._player
+        pm._player = type(old)(journal=pm.journal)
+        self.assertIsNot(pm._headers_cleared_on, pm._player)
+        self.addCleanup(setattr, pm, "_player", old)
+        pm._clear_inherited_headers()
+        self.assertIs(pm._headers_cleared_on, pm._player)
 
 
 class OverlappingLoadsTest(unittest.TestCase):
-    """G3 against the real lock: B's install cannot run while A's load holds
+    """G3 against the real lock: B's load cannot run while A's load holds
     `_lock`, so nothing A fetches during its load sees B's header."""
 
-    def test_the_second_write_waits_for_the_first_load(self):
+    def test_the_second_load_waits_for_the_first(self):
         pm = _build(self)
         a = _video("A", with_header=False)   # A's subtitle is elsewhere
         b = _video("B", with_header=True)
@@ -169,9 +261,9 @@ class OverlappingLoadsTest(unittest.TestCase):
             tb = threading.Thread(target=run, args=(b,), daemon=True)
             tb.start()
             time.sleep(0.3)                    # B parks on _lock
-            self.assertEqual(pm.lock_held_at_install, [True],
-                             "B's install ran while A's load held _lock")
-            self.assertNotIn(TOKEN, " ".join(pm._player.http_header_fields),
+            self.assertEqual(pm.lock_held_at_auth, [True],
+                             "B's load ran while A's load held _lock")
+            self.assertNotIn(TOKEN, _carried(pm),
                              "B's header is in force while A is loading")
             pm._player.fire_property("duration", 100.0)   # A's file opens
             self.assertTrue(_wait_for(
@@ -181,10 +273,11 @@ class OverlappingLoadsTest(unittest.TestCase):
             ta.join(5)
             tb.join(5)
         self.assertEqual(errors, [])
-        self.assertEqual(pm.lock_held_at_install, [True, True])
-        # A's clear, A's play, then B's install, B's play.
-        pm.journal.order(HEADER + "=[]", "mpv.play", HEADER, "mpv.play")
-        self.assertIn(TOKEN, " ".join(pm._player.http_header_fields))
+        self.assertEqual(pm.lock_held_at_auth, [True, True])
+        # A's plain load, then B's file with its header.
+        pm.journal.order("mpv.play", FILE_HEADER, "mpv.play")
+        self.assertIn(TOKEN, _carried(pm))
+        self.assertEqual(_credential_writes(pm), [])
 
 
 if __name__ == "__main__":

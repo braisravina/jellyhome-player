@@ -313,11 +313,13 @@ class Video(object):
     def foreign_subtitle_hosts(self):
         """Hosts, other than our server, that mpv would fetch a subtitle from.
 
-        ``--http-header-fields`` is a **global** mpv option: it applies to
-        every HTTP request mpv makes, not just the stream. An external
-        subtitle whose Path is an absolute URI is handed to ``sub_add``
-        unchanged (see map_streams), so setting the header while one of
-        those is in play would send our access token to whoever hosts it.
+        The header mpv is given applies to every HTTP request it makes for
+        the file -- a per-file ``http-header-fields`` covers the stream and
+        every ``sub-add`` while that file plays, not just the stream. An
+        external subtitle whose Path is an absolute URI is handed to
+        ``sub_add`` unchanged (see map_streams), so giving the file the
+        header while one of those is in play would send our access token to
+        whoever hosts it.
 
         Read off the item rather than the media source because this has to
         be answerable *before* PlaybackInfo -- the header has to be decided
@@ -435,9 +437,10 @@ class Video(object):
 
         The one place a token goes into a url after the fact: our sidecars
         when the header is off (`reauthorize_sidecars`), and the stream url
-        itself when mpv refuses the header at the load
-        (`PlayerManager._install_auth_header`), which is the one refusal that
-        is only learnt after the url was built.
+        itself when the header cannot be used at the load
+        (`PlayerManager._auth_header_for_load`, and `_load_file` when mpv
+        rejects the per-file option), the refusals only learnt after the url
+        was built.
         """
         from .utils import same_origin
 

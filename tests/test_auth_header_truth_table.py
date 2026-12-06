@@ -1,16 +1,17 @@
 """Where the Jellyfin access token may go, enumerated.
 
-`--http-header-fields` is a **global, persistent** mpv option: it applies to
-every request mpv makes, and mpv is not re-created between queue items. So
-"send the token as a header" is not a per-URL decision even though the thing
-it protects (one item's stream, one item's sidecars) is per-item. Everything
-awkward about this subsystem follows from that.
+The header reaches mpv as the loaded file's own `http-header-fields`
+(`loadfile ... -1 http-header-fields=...`): it applies to every request mpv
+makes for that file, its sidecars included. So "send the token as a header"
+is a per-file decision, not a per-URL one, even though the thing it protects
+(one item's stream, one item's sidecars) has a URL each. Everything awkward
+about this subsystem follows from that.
 
 There are two decisions and they are made at different times:
 
   A. `_decide_auth_header`, BEFORE the url is built -- the url has to know
-     whether to carry a token itself. Only decided there; mpv is written by
-     `_install_auth_header`, at the load.
+     whether to carry a token itself. Only decided there; mpv is given the
+     header with the file itself, by `_load_file`, at the load.
   B. the origin check, AFTER it -- the media's host is not known until the
      negotiation has run.
 
@@ -39,6 +40,8 @@ from types import SimpleNamespace as NS
 from unittest import mock
 
 sys.argv = [sys.argv[0]]
+
+from tests._perfile_mpv import PerFileHeaders  # noqa: E402
 
 SERVER = "https://jellyfin.example.invalid"
 TOKEN = "SYNTHETIC_TEST_TOKEN"
@@ -115,23 +118,14 @@ def _video(source, streams, header=None, client=True, token=TOKEN):
     return v
 
 
-class _FakePlayer:
-    """Refuses to be given a non-empty ``http_header_fields``.
-
-    An empty one is still accepted, because clearing is exactly what the
-    refusal path must still manage -- the option is global and the previous
-    item's token is in it.
-    """
+class _FakePlayer(PerFileHeaders):
+    """mpv with the previous item's file -- and its header -- loaded.
+    ``refuse`` rejects the per-file loadfile, as an mpv older than 0.38
+    does; a header-less load is still accepted."""
 
     def __init__(self, refuse=False):
-        object.__setattr__(self, "_refuse", False)
-        self.http_header_fields = [STALE]
-        object.__setattr__(self, "_refuse", refuse)
-
-    def __setattr__(self, name, value):
-        if name == "http_header_fields" and self._refuse and value:
-            raise RuntimeError("mpv would not take it")
-        object.__setattr__(self, name, value)
+        self._perfile_init([STALE])
+        self.refuse_per_file = refuse
 
 
 def _play(source, streams, alive=True, header='MediaBrowser Token="%s"' % TOKEN,
@@ -155,9 +149,11 @@ def _play(source, streams, alive=True, header='MediaBrowser Token="%s"' % TOKEN,
     seen = {}
 
     def play_media(video, url, *a, **k):
-        # What the real one does first: write the decision into mpv, at the
-        # load, under `_lock` (`_install_auth_header`).
-        url = pm._install_auth_header(video, url)
+        # What the real one does: at the load, under `_lock`, the header goes
+        # to mpv with the file itself (`_auth_header_for_load`, `_load_file`).
+        url, header = pm._auth_header_for_load(video, url)
+        url = pm._load_file(video, url, header)
+        assert pm._player.global_writes == [], "the global option was written"
         seen.update(url=url, subs=dict(video.subtitle_url),
                     headers=" ".join(pm._player.http_header_fields or []))
     pm._play_media = play_media

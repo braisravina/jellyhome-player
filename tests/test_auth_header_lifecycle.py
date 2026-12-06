@@ -1,10 +1,9 @@
 """When the access token is written into mpv, not just whether (F57, G2/G3).
 
-``--http-header-fields`` is a **global, persistent** mpv option, and the
-playing item relies on whatever it holds: a later ``sub-add`` for that item
-is fetched with it. ``play()`` used to *write* the option at the top of a
-start -- outside ``_lock``, before the start had committed to anything --
-so:
+The playing item relies on the header in force for it: a later ``sub-add``
+for that item is fetched with it. ``play()`` used to *write* the global
+``http-header-fields`` at the top of a start -- outside ``_lock``, before the
+start had committed to anything -- so:
 
 * **G2.** A start that then failed (PlaybackInfo raising) or was cancelled
   left the header installed under the item still playing. With hand-over
@@ -13,11 +12,15 @@ so:
 * **G3.** Two overlapping starts: the second installed the header while the
   first, whose subtitle is on another host, was still loading.
 
-Now ``play()`` only *decides* (``_decide_auth_header``); the write is
-``_install_auth_header``, called by ``_play_media`` under ``_lock`` at the
-load. These tests pin both halves. The real ``_play_media`` is pinned by
+Now ``play()`` only *decides* (``_decide_auth_header``), and the global
+option is never written at all: ``_play_media``, under ``_lock``, hands mpv
+the header as the new file's own option (``_auth_header_for_load``,
+``_load_file``), which mpv applies only once that file starts. These tests
+pin both halves. The real ``_play_media`` is pinned by
 ``tests/integration/test_auth_header_at_load.py``. Synthetic token,
-``.invalid`` hosts, no network. See docs/auth-headers.md section 2c.
+``.invalid`` hosts, no network. See docs/auth-headers.md section 2c. The real-mpv half -- that a per-file
+header is never in force for a request queued before its file -- is measured
+by tests/integration/test_realmpv_perfile_auth.py.
 """
 
 # Run as a script, this is what puts the repo root on sys.path -- without
@@ -38,6 +41,8 @@ from types import SimpleNamespace as NS
 from unittest import mock
 
 sys.argv = [sys.argv[0]]      # importing the shim reaches args.get_args()
+
+from tests._perfile_mpv import PerFileHeaders, load_like_play_media  # noqa: E402
 
 SERVER = "https://jellyfin.example.invalid"
 TOKEN = "SYNTHETIC_LIFECYCLE_TOKEN"
@@ -92,23 +97,20 @@ def _video(item_id, streams, play_info=None):
     return v
 
 
-class _FakeMpv:
-    """Records every header write (with whether ``_lock`` was held) and the
-    header in force when each fetch starts."""
+class _FakeMpv(PerFileHeaders):
+    """Records every load (with its header and whether ``_lock`` was held),
+    any write of the global option, and the header in force when each fetch
+    starts."""
 
     def __init__(self, pm):
-        object.__setattr__(self, "_pm", pm)
-        object.__setattr__(self, "writes", [])
-        object.__setattr__(self, "requests", [])
-        object.__setattr__(self, "refuse", False)
-        object.__setattr__(self, "http_header_fields", [])
+        self._perfile_init()
+        self._pm = pm
+        self.requests = []
+        self.load_locked = []
 
-    def __setattr__(self, name, value):
-        if name == "http_header_fields":
-            self.writes.append((list(value), self._pm._lock._is_owned()))
-            if self.refuse and value:
-                raise RuntimeError("mpv would not take it")
-        object.__setattr__(self, name, value)
+    def _perfile_load(self, url, fields):
+        self.load_locked.append(self._pm._lock._is_owned())
+        PerFileHeaders._perfile_load(self, url, fields)
 
     def command_async(self, cmd, url, *a, **kw):
         self.requests.append((url, list(self.http_header_fields)))
@@ -139,10 +141,10 @@ def _pm():
     @synchronous("_lock")
     def play_media(self, video, url, *a, **kw):
         # The real one's shape where it matters here: under `_lock`, the
-        # header is written first, then the file replaces what is playing,
-        # then the selected sidecar is added. The real one is pinned to this
-        # by tests/integration/test_auth_header_at_load.py.
-        url = self._install_auth_header(video, url)
+        # file replaces what is playing, carrying its own header, then the
+        # selected sidecar is added. The real one is pinned to this by
+        # tests/integration/test_auth_header_at_load.py.
+        url = load_like_play_media(self, video, url)
         self._play_epoch += 1
         self._video = video
         self._pending_subs = {}
@@ -195,12 +197,13 @@ class _Base(unittest.TestCase):
 
 
 class PlayWritesNothingTest(_Base):
-    """The property G2 and G3 both rest on: no path through `play()` writes
-    the option. Only the load does, under `_lock`."""
+    """The property G2 and G3 both rest on: no path through `play()` gives
+    mpv a header. Only the load does, with the file, under `_lock` -- and
+    nothing writes the global option at all."""
 
     def _writes_outside_the_load(self, pm):
-        # Every write the stand-in load makes is under `_lock`.
-        return [w for w in pm._player.writes if not w[1]]
+        return (pm._player.global_writes
+                + [w for w in pm._player.load_locked if not w])
 
     def test_on_every_path(self):
         cases = {
@@ -223,7 +226,8 @@ class PlayWritesNothingTest(_Base):
         b = _video("B", [])
         b.get_playback_url = lambda: None
         pm.play(b)
-        self.assertEqual(pm._player.writes, [])
+        self.assertEqual(pm._player.global_writes, [])
+        self.assertEqual(pm._player.loads, [])
         self.assertEqual(pm.loaded, [])
 
     def test_a_cancelled_start_writes_nothing_at_all(self):
@@ -231,7 +235,8 @@ class PlayWritesNothingTest(_Base):
         pm._warm_shader_scope = lambda video: setattr(
             pm, "_load_cancelled", True)
         pm.play(_video("B", []))
-        self.assertEqual(pm._player.writes, [])
+        self.assertEqual(pm._player.global_writes, [])
+        self.assertEqual(pm._player.loads, [])
         self.assertEqual(pm.loaded, [])
 
 
@@ -329,9 +334,10 @@ class OverlappingStartsTest(_Base):
         self.assertIn(TOKEN, " ".join(pm._player.http_header_fields))
 
 
-class InstallAtTheLoadTest(_Base):
-    """`_install_auth_header`: every outcome writes, and the one refusal it
-    can only learn there falls back the way decision A would have."""
+class TheHeaderTravelsWithTheFileTest(_Base):
+    """`_auth_header_for_load` and `_load_file`: the header is only ever the
+    loaded file's own, and the refusals only learnt at the load fall back the
+    way decision A would have -- never to the global option."""
 
     def test_a_refusal_clears_the_previous_items_header(self):
         pm = _pm()
@@ -342,11 +348,23 @@ class InstallAtTheLoadTest(_Base):
 
     def test_mpv_refusing_the_option_puts_the_token_in_our_urls(self):
         pm = _pm()
-        pm._player.refuse = True
+        pm._player.refuse_per_file = True
+        b = _video("B", [_our_sub()])
+        pm.play(b)
+        # Decision A said yes; only the load learnt mpv would not take it.
+        self.assertFalse(b.auth_via_header)
+        self.assertEqual(pm._player.http_header_fields, [])
+        self.assertEqual(pm._player.global_writes, [])
+        self.assertIn("ApiKey=" + TOKEN, pm.loaded[0])
+        self.assertIn("ApiKey=" + TOKEN, b.subtitle_url[4])
+
+    def test_with_a_foreign_sidecar_beside_ours_only_ours_gains_one(self):
+        pm = _pm()
+        pm._player.refuse_per_file = True
         b = _video("B", [_our_sub(), _foreign_sub()])
         pm.play(b)
         self.assertFalse(b.auth_via_header)
-        self.assertEqual(pm._player.http_header_fields, [])
+        self.assertEqual(pm._player.global_writes, [])
         self.assertIn("ApiKey=" + TOKEN, pm.loaded[0])
         self.assertIn("ApiKey=" + TOKEN, b.subtitle_url[4])
         self.assertNotIn(TOKEN, b.subtitle_url[3])
@@ -357,26 +375,31 @@ class InstallAtTheLoadTest(_Base):
         b.auth_via_header = True
         b.client.http = NS(_get_authenication_header=lambda:
                            'MediaBrowser Client="x"')
-        url = pm._install_auth_header(b, SERVER + "/Videos/B/stream?static=true")
+        url, header = pm._auth_header_for_load(
+            b, SERVER + "/Videos/B/stream?static=true")
+        self.assertIsNone(header)
         self.assertFalse(b.auth_via_header)
         self.assertIn("ApiKey=" + TOKEN, url)
-        self.assertEqual(pm._player.http_header_fields, [])
 
     def test_a_foreign_url_never_gains_a_token(self):
         pm = _pm()
-        pm._player.refuse = True
+        pm._player.refuse_per_file = True
         b = _video("B", [])
         b.auth_via_header = True
-        url = pm._install_auth_header(b, "https://cdn.attacker.invalid/m.mkv")
+        url = load_like_play_media(pm, b, "https://cdn.attacker.invalid/m.mkv")
         self.assertEqual(url, "https://cdn.attacker.invalid/m.mkv")
+        self.assertEqual(pm._player.loads,
+                         [("https://cdn.attacker.invalid/m.mkv", [])])
 
     def test_a_dead_handle_is_not_written(self):
         pm = _pm()
         pm._mpv_alive = False
         b = _video("B", [])
         b.auth_via_header = True
-        url = pm._install_auth_header(b, SERVER + "/Videos/B/stream?static=true")
-        self.assertEqual(pm._player.writes, [])
+        url, header = pm._auth_header_for_load(
+            b, SERVER + "/Videos/B/stream?static=true")
+        self.assertIsNone(header)
+        self.assertEqual(pm._player.global_writes, [])
         self.assertIn("ApiKey=" + TOKEN, url)
 
 

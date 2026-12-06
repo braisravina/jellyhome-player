@@ -445,6 +445,15 @@ deliberately *refuses* to set it for. Three cases, all of which have bitten:
 
 ### `http-header-fields`
 
+**No longer global state: the player never puts the header in this option.**
+The Authorization header goes to mpv as the loaded file's own option
+(`loadfile <url> replace -1 http-header-fields=…`), which mpv drops when the
+next file starts, so it cannot outlive its item. The global option's only
+write is an empty list when each mpv is built, so a value from the user's
+`mpv.conf` or startup options goes nowhere (`docs/auth-headers.md` section 2g). The rest of this section is
+why it once had to be cleared, kept because the same trap applies to any global
+option; the current design is `docs/auth-headers.md` section 2c.
+
 Everything mpv fetches for a file goes through it — the stream, any external
 subtitle sidecar — so one option covers them all and none of those URLs needs a
 token in its query string.
@@ -454,7 +463,7 @@ not gate behind `EnableLegacyAuthorization` (`AuthorizationContext`);
 `X-Emby-Token` and friends are all legacy. The apiclient already builds exactly
 this line for its own requests, so it is borrowed rather than re-spelled.
 
-**Clearing it up front is load-bearing.** Without the clear the refusal defeated
+**Clearing it up front was load-bearing** while it was global. Without the clear the refusal defeated
 itself: auto-advance from a normal item to one whose subtitle lives on a
 third-party host, and mpv sent the previous item's `Authorization` to that host
 while the log said it had not. Clearing once at the top rather than on each

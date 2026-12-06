@@ -30,6 +30,7 @@ from jellyfin_mpv_shim.mpvtk_browser.components.labels import (  # noqa: E402
 from jellyfin_mpv_shim.mpvtk_browser.repository import (  # noqa: E402
     FOLDER_TYPES, PHOTO_TYPE, PLAYABLE_TYPES)
 
+from tests._perfile_mpv import PerFileHeaders  # noqa: E402
 from tests._shell_harness import (  # noqa: E402
     FakeController, FakeSource, _SyncPool, build_scene)
 
@@ -416,6 +417,11 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class _PerFilePlayer(PerFileHeaders):
+    def __init__(self):
+        self._perfile_init()
+
+
 class AuthHeaderTest(unittest.TestCase):
     """The token travels in a header, not a query string.
 
@@ -429,24 +435,27 @@ class AuthHeaderTest(unittest.TestCase):
         from jellyfin_mpv_shim.player import PlayerManager
 
         pm = PlayerManager.__new__(PlayerManager)
-        pm._player = type("P", (), {})()
-        # A live mpv: both halves decline outright on a dead handle, because
-        # writing a property to a destroyed libmpv segfaults rather than
-        # raising (see the guards in _decide_auth_header and
-        # _install_auth_header).
+        pm._player = _PerFilePlayer()
+        # A live mpv: both halves decline outright on a dead handle (see the
+        # guards in _decide_auth_header and _auth_header_for_load).
         pm._mpv_alive = True
         return pm
 
     @staticmethod
     def _apply(pm, video):
         """What a start does with the header, in its two halves: decided
-        before the url (`play()`), written at the load (`_play_media`, under
-        `_lock`). True if mpv ended up carrying it."""
+        before the url (`play()`), given to mpv with the file at the load
+        (`_play_media`, under `_lock`). True if mpv ended up carrying it.
+
+        A dead handle is never loaded into: `_play_media` re-creates it
+        (`_ensure_mpv`) before the load, so only the decision runs here."""
         from jellyfin_mpv_shim.player import PlayerManager
 
         video.auth_via_header = PlayerManager._decide_auth_header(pm, video)
-        PlayerManager._install_auth_header(pm, video,
-                                           "https://example.com/stream")
+        url, header = PlayerManager._auth_header_for_load(
+            pm, video, "https://example.com/stream")
+        if pm._mpv_alive:
+            PlayerManager._load_file(pm, video, url, header)
         return video.auth_via_header
 
     def _video(self, token="T0KEN", raises=False):
@@ -474,11 +483,11 @@ class AuthHeaderTest(unittest.TestCase):
         return video
 
     def test_a_foreign_subtitle_host_blocks_the_header_entirely(self):
-        """http-header-fields is GLOBAL -- it applies to every request mpv
-        makes, and an IsExternalUrl subtitle is handed to sub_add unchanged.
-        Setting it would send our token to whoever hosts that subtitle, and
-        mpv has no per-URL header option, so the only safe answer is to fall
-        back to a token in the stream URL."""
+        """Even per-file, http-header-fields applies to every request mpv
+        makes for the file, and an IsExternalUrl subtitle is handed to
+        sub_add unchanged. Giving the file the header would send our token to
+        whoever hosts that subtitle, and mpv has no per-URL header option, so
+        the only safe answer is to fall back to a token in the stream URL."""
         from jellyfin_mpv_shim.player import PlayerManager
 
         video = self._with_subs("https://opensubtitles.example/x.srt")
@@ -522,9 +531,10 @@ class AuthHeaderTest(unittest.TestCase):
     def test_a_refusal_leaves_mpv_holding_nothing(self):
         """The guard's whole purpose, and what it silently failed to do.
 
-        ``http-header-fields`` is a global, persistent option and mpv is not
-        re-created between queue items, so the assertion that matters is not
-        "did we return False" but "what is mpv left holding". Play something
+        mpv is not re-created between queue items, so the assertion that
+        matters is not "did we return False" but "what is mpv left holding"
+        for the file now loaded. With the global option it used to be the
+        previous item's token; per file it can only be this file's. Play something
         normally, auto-advance to an item whose subtitle is on a third-party
         host, and the refusal used to log, fall back to a token in the URL
         — and let mpv send the *previous* item's Authorization to that host
@@ -540,6 +550,7 @@ class AuthHeaderTest(unittest.TestCase):
         self.assertFalse(self._apply(pm, video))
         self.assertEqual(pm._player.http_header_fields, [],
                          "mpv still holds the previous item's token")
+        self.assertEqual(pm._player.global_writes, [])
 
     def test_a_dead_mpv_is_not_touched_at_all(self):
         """`play()` runs this BEFORE `_play_media`, and `_ensure_mpv` — the
@@ -566,10 +577,9 @@ class AuthHeaderTest(unittest.TestCase):
         self.assertEqual(touched, [], "wrote to a destroyed mpv handle")
 
     def test_every_refusal_path_clears_it(self):
-        """Swept rather than spot-checked: the clear is the fall-through of
-        `_install_auth_header` for exactly this reason, so a refusal added
-        later cannot reintroduce the leak by forgetting to clear on its way
-        out."""
+        """Swept rather than spot-checked: every refusal ends in a load with
+        no per-file header, so a refusal added later cannot reintroduce the
+        leak by leaving the previous item's in force."""
         from jellyfin_mpv_shim.player import PlayerManager
 
         refusals = {
@@ -607,13 +617,12 @@ class AuthHeaderTest(unittest.TestCase):
         from jellyfin_mpv_shim.player import PlayerManager
 
         pm = self._pm()
-
-        class _P:
-            def __setattr__(self, name, value):
-                raise RuntimeError("no such option")
-
-        pm._player = _P()
+        pm._player.refuse_per_file = True
         self.assertFalse(self._apply(pm, self._video()))
+        url, fields = pm._player.loads[-1]
+        self.assertEqual(fields, [])
+        self.assertIn("ApiKey=T0KEN", url)
+        self.assertEqual(pm._player.global_writes, [])
 
     def test_the_url_drops_the_token_once_the_header_is_set(self):
         video = self._video()
@@ -1104,7 +1113,7 @@ class PhotoDisplayDurationTest(unittest.TestCase):
 
         src = inspect.getsource(player_mod.PlayerManager._play_media)
         self.assertLess(src.index("image_display_duration"),
-                        src.index("self._player.play(self.url)"))
+                        src.index("self._load_file(video, self.url"))
 
     def test_the_setting_is_typed_and_documented(self):
         """settings_base only coerces the types in object_types, so an

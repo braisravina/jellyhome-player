@@ -92,6 +92,9 @@ counts as Local for bandwidth but is not trusted for direct paths. `/System/Endp
 Plaintext token storage; `http://` LAN servers send credentials unencrypted on your LAN; your Jellyfin server can
 name URLs that your machine will fetch (artwork) and, if you enable direct paths, files; shell-command hooks in
 `conf.json` run with your privileges (they are your configuration); unsigned installers. mpv sends the
-`Authorization` header on to wherever your server (or a proxy in front of it) redirects a stream or subtitle,
-and a subtitle request queued just before the next item loads can go out with that item's header; both are
-measured and not yet fixed (`docs/auth-headers.md` section 2d).
+`Authorization` header on to wherever your server (or a proxy in front of it) redirects a stream or subtitle;
+that is measured and not yet fixed (`docs/auth-headers.md` section 2d). A subtitle request queued just before the
+next item loads no longer picks up that item's header: the header is now given per file. A `http-header-fields`
+in your own `mpv.conf` or startup options is emptied when the player starts mpv; one set later by an
+auto-profile or a script of your own is not, and goes to every host mpv contacts, foreign subtitle hosts included
+(`docs/auth-headers.md` section 2g).

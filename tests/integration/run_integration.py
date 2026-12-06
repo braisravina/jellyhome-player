@@ -105,6 +105,10 @@ PER_BACKEND_REAL = [
     # Headless (vo=null): that the runtime ytdl=no really stops mpv running
     # yt-dlp, against a user mpv.conf asking for it (F57).
     "tests.integration.test_realmpv_ytdl",
+    # Headless (vo=null), loopback-only: the auth header is the loaded
+    # file's own option, and a sidecar queued before the next load never
+    # picks it up (F57).
+    "tests.integration.test_realmpv_perfile_auth",
     # The Settings screen against the REAL config module and a REAL gateway.
     # The fast suite drives it through a five-setting stand-in that answers
     # everything; the dynamic parts (the audio device list, which the
