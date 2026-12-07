@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: jellyfin-mpv-shim\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-01 07:52+0000\n"
+"POT-Creation-Date: 2026-12-07 17:47+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -2478,6 +2478,12 @@ msgstr ""
 msgid "Tell Me About Updates"
 msgstr ""
 
+#. Label of the checkbox for the "check_updates" setting (Settings > General
+#. > This Device).
+#: jellyfin_mpv_shim/mpvtk_browser/config.py
+msgid "Check for Updates Automatically"
+msgstr ""
+
 #. Label of the checkbox for the "input_gamepad" setting (Settings >
 #. General > Input).
 #: jellyfin_mpv_shim/mpvtk_browser/config.py
@@ -2639,6 +2645,12 @@ msgstr ""
 #. General > Window).
 #: jellyfin_mpv_shim/mpvtk_browser/config.py
 msgid "Close to Tray (keep running)"
+msgstr ""
+
+#. Label of the checkbox for the "start_with_computer" setting (Settings >
+#. General > Window).
+#: jellyfin_mpv_shim/mpvtk_browser/config.py
+msgid "Start With Computer"
 msgstr ""
 
 #. Label of the checkbox for the "allow_background" setting (Settings >
@@ -2973,13 +2985,15 @@ msgid ""
 "write the rules yourself."
 msgstr ""
 
-#. Explanation shown under the "Language" setting (Settings > General >
-#. This Device).
+#. Explanation shown under the "Check for Updates Automatically" setting
+#. (Settings > General > This Device). "Check for Updates Now" is the label
+#. of the button below it and must match that string's translation. GitHub is
+#. a product name.
 #: jellyfin_mpv_shim/mpvtk_browser/config.py
 msgid ""
-"The percentage is how much of this app that language has been translated so "
-"far; the rest stays in English. Translations are contributed at "
-"translate.jellyfin.org."
+"Off by default. When on, the app asks this project's release page on GitHub "
+"once a day whether a newer version exists. Nothing about you or your media "
+"is sent. \"Check for Updates Now\" below works either way."
 msgstr ""
 
 #. Explanation shown under the "Tell Me About Updates" setting (Settings >
@@ -3156,6 +3170,16 @@ msgid ""
 "hwdec and change this back."
 msgstr ""
 
+#. Explanation shown under the "Start With Computer" setting (Settings >
+#. General > Window). A "cast target" is a device other Jellyfin apps can
+#. send playback to. Flatpak and macOS are product names.
+#: jellyfin_mpv_shim/mpvtk_browser/config.py
+msgid ""
+"Off by default. Starts the app minimized when you sign in to your computer "
+"so it is ready as a cast target. It adds one entry for your user only, and "
+"turning this off removes it. Not available in Flatpak or on macOS."
+msgstr ""
+
 #. Explanation shown under the "Enable GUI" setting (under Advanced on the
 #. General tab of Settings).
 #: jellyfin_mpv_shim/mpvtk_browser/config.py
@@ -3275,10 +3299,13 @@ msgid ""
 "a whole row, or one home-screen section, at a time."
 msgstr ""
 
-#. Explanation shown under the "Show What You're Watching in Discord"
-#. setting (Settings > General > This Device).
+#. Explanation shown under the "Show What You're Watching in Discord" setting
+#. (Settings > General > This Device). Discord is a product name.
 #: jellyfin_mpv_shim/mpvtk_browser/config.py
-msgid "Discord Rich Presence."
+msgid ""
+"Off by default. When on, the title and progress of what you are playing are "
+"sent to your local Discord app, which shows them on your Discord profile to "
+"anyone who can see it."
 msgstr ""
 
 #. Help note under the "mpris" setting (Settings > General > This Device).
@@ -3888,12 +3915,16 @@ msgstr ""
 msgid "Any"
 msgstr ""
 
-#. One English word, two senses. The first choice in a library's Artwork
+#. One English word, three senses. The first choice in a library's Artwork
 #. dropdown, where the tile shape is taken from whatever artwork the item
-#. has; and the value shown for Deinterlace and Aspect Ratio on the
-#. playback controls, where it means MPV decides.
+#. has; the value shown for Deinterlace and Aspect Ratio on the playback
+#. controls, where it means MPV decides; and the first choice in the
+#. per-server Connection Type dropdown (Settings > Servers & Users,
+#. Connection Type section), where the app decides between Local and Remote.
 #: jellyfin_mpv_shim/mpvtk_browser/dialogs.py
-#: jellyfin_mpv_shim/mpvtk_browser/hud.py jellyfin_mpv_shim/osc_bridge.py
+#: jellyfin_mpv_shim/mpvtk_browser/hud.py
+#: jellyfin_mpv_shim/mpvtk_browser/settings/servers.py
+#: jellyfin_mpv_shim/osc_bridge.py
 msgid "Auto"
 msgstr ""
 
@@ -6305,6 +6336,13 @@ msgstr ""
 msgid "Saved: %(key)s (also turned off \"%(other)s\")"
 msgstr ""
 
+#. Status message when turning on "Start With Computer" failed; the setting
+#. is switched back off. Shown only when the system gave no reason of its
+#. own.
+#: jellyfin_mpv_shim/mpvtk_browser/settings/base.py
+msgid "Could not set up start with computer."
+msgstr ""
+
 #. Shown on the Downloads page when nothing is on this device.
 #: jellyfin_mpv_shim/mpvtk_browser/settings/downloads.py
 msgid "Nothing downloaded yet."
@@ -6341,6 +6379,23 @@ msgstr ""
 #. group.
 #: jellyfin_mpv_shim/mpvtk_browser/settings/general.py
 msgid "Show advanced settings"
+msgstr ""
+
+#. Button in Settings > General that checks once for a newer version of the
+#. app. Also quoted in the explanation under "Check for Updates
+#. Automatically"; keep both translations identical.
+#: jellyfin_mpv_shim/mpvtk_browser/settings/general.py
+msgid "Check for Updates Now"
+msgstr ""
+
+#. Note under the "Check for Updates Now" button (Settings > General). "Check
+#. for Updates Automatically" is the label of the setting above it and must
+#. match that string's translation. GitHub is a product name.
+#: jellyfin_mpv_shim/mpvtk_browser/settings/general.py
+msgid ""
+"Contacts this app's release page on GitHub only when you press the button, "
+"and sends nothing about you or your media. Turn on \"Check for Updates "
+"Automatically\" above to have the app look once a day by itself."
 msgstr ""
 
 #. Button that opens the folder holding this application's configuration
@@ -6402,8 +6457,8 @@ msgstr ""
 #. backticked text is a shell command; leave it as it is.
 #: jellyfin_mpv_shim/mpvtk_browser/settings/general.py
 msgid ""
-"To stop the application, re-launch and uncheck this option or run `jellyfin-"
-"mpv-shim stop`."
+"To stop the application, re-launch and uncheck this option or run `jellyhome-"
+"player stop`."
 msgstr ""
 
 #. Explanation under a settings row that is switched on but cannot work.
@@ -6428,6 +6483,41 @@ msgstr ""
 #: jellyfin_mpv_shim/mpvtk_browser/settings/general.py
 #, python-format
 msgid "Applies to %s, enable other servers in servers tab."
+msgstr ""
+
+#. Status message after "Check for Updates Now" found a newer release. %s is
+#. a version number such as 1.2.0. GitHub is a product name.
+#: jellyfin_mpv_shim/mpvtk_browser/settings/general.py
+#, python-format
+msgid "Version %s is available. See the releases page on GitHub."
+msgstr ""
+
+#. Status message after "Check for Updates Now" found no newer release.
+#: jellyfin_mpv_shim/mpvtk_browser/settings/general.py
+msgid "You are up to date."
+msgstr ""
+
+#. Status message after "Check for Updates Now" in a build made without an
+#. address to check, such as a self-built copy.
+#: jellyfin_mpv_shim/mpvtk_browser/settings/general.py
+msgid "This build has no release page set up, so it cannot check for updates."
+msgstr ""
+
+#. Status message when "Check for Updates Now" could not reach the release
+#. page or read its answer.
+#: jellyfin_mpv_shim/mpvtk_browser/settings/general.py
+msgid "Could not check for updates."
+msgstr ""
+
+#. Status message while "Check for Updates Now" is running.
+#: jellyfin_mpv_shim/mpvtk_browser/settings/general.py
+msgid "Checking for updates…"
+msgstr ""
+
+#. Status message when "Check for Updates Now" was pressed again while a
+#. check is still running.
+#: jellyfin_mpv_shim/mpvtk_browser/settings/general.py
+msgid "A check is already in progress."
 msgstr ""
 
 #. Question in the dialog that returns downloads to the folder this
@@ -6697,6 +6787,40 @@ msgstr ""
 #. named.
 #: jellyfin_mpv_shim/mpvtk_browser/settings/servers.py
 msgid "Servers"
+msgstr ""
+
+#. Heading of a section in Settings > Servers & Users with one dropdown per
+#. server, choosing whether that server is treated as on the home network
+#. (Local) or far away (Remote).
+#: jellyfin_mpv_shim/mpvtk_browser/settings/servers.py
+msgid "Connection Type"
+msgstr ""
+
+#. Explanation under the "Connection Type" heading (Settings > Servers &
+#. Users, Connection Type section). "Auto", "Local" and "Remote" are the
+#. dropdown choices and must match their translations; "Maximum Bitrate" is
+#. the name of a playback setting.
+#: jellyfin_mpv_shim/mpvtk_browser/settings/servers.py
+msgid ""
+"Tells the app whether this server is on your home network or far away. "
+"Remote limits video quality to your Maximum Bitrate setting so streams stay "
+"smooth; Local allows full quality. Auto decides for you and assumes Remote "
+"when unsure. This only affects quality, never security or which files can be "
+"opened."
+msgstr ""
+
+#. Choice in the per-server Connection Type dropdown (Settings > Servers &
+#. Users, Connection Type section): the server is on the same home network,
+#. so video plays at full quality.
+#: jellyfin_mpv_shim/mpvtk_browser/settings/servers.py
+msgid "Local"
+msgstr ""
+
+#. Choice in the per-server Connection Type dropdown (Settings > Servers &
+#. Users, Connection Type section): the server is far away, so video quality
+#. is limited to the Maximum Bitrate setting.
+#: jellyfin_mpv_shim/mpvtk_browser/settings/servers.py
+msgid "Remote"
 msgstr ""
 
 #. Button beside a local profile in Settings that alters its numeric
