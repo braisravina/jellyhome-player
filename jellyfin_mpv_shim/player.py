@@ -283,6 +283,54 @@ def per_file_header_option(fields):
     return "http-header-fields=%%%d%%%s" % (len(value.encode("utf-8")), value)
 
 
+#: ``loadfile`` option that stops FFmpeg following an HTTP redirect for that
+#: one file: its stream, its HLS playlists and every ``sub-add`` made while it
+#: plays. mpv re-sends the file's headers -- the Authorization header
+#: included -- to wherever a redirect points, and a redirect can echo a URL
+#: holding ``ApiKey`` back to another host (a login portal's ``rd=``), so a
+#: load that carries a credential refuses every redirect (F57;
+#: docs/auth-headers.md section 2h). ``-append`` adds the one key, so a
+#: ``stream-lavf-o`` the user set in ``mpv.conf`` still applies; ``%15%`` is
+#: the byte length of ``max_redirects=0``.
+NO_REDIRECTS_OPTION = "stream-lavf-o-append=%15%max_redirects=0"
+
+def _redirect_hint():
+    """Added to a failed start of a load that carried a credential and
+    could not be opened. A function so it is translated at use."""
+    return _("If your server or a proxy in front of it redirects this "
+             "address (for example from http to https), this app won't "
+             "follow the redirect with your sign-in. Add the server again "
+             "using the URL it redirects to.")
+
+
+#: mpv's MPV_ERROR_LOADING_FAILED: the file could not be opened. A refused
+#: redirect ends this way, indistinguishable from a 401 or a 404.
+_MPV_ERROR_LOADING_FAILED = -13
+
+
+def _end_file_open_failed(event):
+    """Whether an end-file event says the file could not be opened at all
+    (``loading failed``), as opposed to opened and not playable. Never
+    raises."""
+    try:
+        data = event.as_dict() if hasattr(event, "as_dict") else event
+        if isinstance(data, dict):
+            inner = data.get("event")
+            if not isinstance(inner, dict):
+                inner = data
+            value = (inner.get("file_error") or inner.get("error")
+                     or data.get("file_error") or data.get("error"))
+        else:
+            value = getattr(getattr(event, "data", None), "error", None)
+        if isinstance(value, bytes):
+            value = value.decode("utf-8", "replace")
+        if isinstance(value, str) and value.strip() == "loading failed":
+            return True
+        return int(value) == _MPV_ERROR_LOADING_FAILED
+    except Exception:
+        return False
+
+
 def _source_height(video):
     """The video height of what is about to play, or None.
 
@@ -736,6 +784,15 @@ class PlayerManager(AudioMixin, ReportingMixin, WindowMixin):
     # Called with the error when mpv cannot be re-created; main() wires it
     # to its orderly exit. Class-level for players built with __new__.
     on_reopen_failed = None
+    # The mpv handle on which redirects are refused GLOBALLY: one that
+    # rejected per-file loadfile options (`_refuse_redirects_globally`).
+    # Class-level for players built with __new__.
+    _redirects_refused_on = None
+    # Whether the load in flight carries a credential, and whether mpv said
+    # it could not open it: together, when a failed start gets the redirect
+    # hint. Reset at every start; class-level for players built with __new__.
+    _load_carries_credential = False
+    _load_open_failed = False
 
     def __init__(self):
         self._video = None
@@ -2208,6 +2265,7 @@ class PlayerManager(AudioMixin, ReportingMixin, WindowMixin):
             return
         log.error("mpv reported a load error: %s", detail or "no detail")
         self._load_error_detail = detail
+        self._load_open_failed = _end_file_open_failed(event)
         self._load_failed.set()
 
     def _on_shutdown_event(self, event, handle=None):
@@ -3154,6 +3212,43 @@ class PlayerManager(AudioMixin, ReportingMixin, WindowMixin):
             log.debug("could not put a token in the urls", exc_info=True)
         return url
 
+    @staticmethod
+    def _carries_credential(video, url, header):
+        """Whether loading ``url`` for ``video`` sends a credential: the
+        Authorization header, or our own server's URLs, which carry
+        ``ApiKey`` when the header is off -- the stream, or a sidecar the
+        file will add. Unanswerable counts as yes."""
+        if header is not None:
+            return True
+        try:
+            server = video.client.config.data.get("auth.server")
+            urls = [url] + list((getattr(video, "subtitle_url", None)
+                                 or {}).values())
+            return any(same_origin(u, server) for u in urls
+                       if isinstance(u, str))
+        except Exception:
+            return True
+
+    def _refuse_redirects_globally(self):
+        """For an mpv that rejects per-file options: refuse redirects for
+        everything it opens, for as long as it runs, and check that took.
+        Sticky by design -- a global "no redirects" left behind can only fail
+        a load, never leak a credential. Returns whether it is in force."""
+        player = self._player
+        if self._redirects_refused_on is player:
+            return True
+        try:
+            player.command("change-list", "stream-lavf-o", "append",
+                           "max_redirects=0")
+            ok = (player.stream_lavf_o or {}).get("max_redirects") == "0"
+        except _mpv_errors:
+            raise
+        except Exception:
+            ok = False
+        if ok:
+            self._redirects_refused_on = player
+        return ok
+
     def _load_file(self, video, url, header):
         """Hand mpv the file, with ``header`` as a **per-file** option.
         Returns the url actually loaded.
@@ -3168,28 +3263,53 @@ class PlayerManager(AudioMixin, ReportingMixin, WindowMixin):
         ``http-header-fields`` never carries it: its only write is the empty
         list `_clear_inherited_headers` puts there when mpv is built.
 
+        A load that carries a credential -- the header, or ``ApiKey`` in our
+        own URLs -- also gets `NO_REDIRECTS_OPTION`, so no redirect is
+        followed with it (section 2h). A load with no credential (another
+        host's file, nothing of ours in it) is a plain load and follows
+        redirects as before.
+
         The ``index`` argument is mpv 0.38+. An older mpv rejects the
-        command's shape synchronously, before anything is loaded, and that
-        falls back to a token in our own url -- never to the global option.
-        An option mpv accepts but cannot apply is only a warning when the
-        file starts: the file then opens with no credential and fails with a
-        401, which is closed, not open (docs/auth-headers.md section 2f).
+        command's shape synchronously, before anything is loaded. Then
+        redirects are refused for the whole mpv (`_refuse_redirects_globally`)
+        and the file is loaded plainly, with a token in our own url instead
+        of the header -- never the global header option. If even that cannot
+        be put in force, nothing is loaded and the start fails. An option mpv
+        accepts but cannot apply is only a warning when the file starts: the
+        file then opens with no credential and fails with a 401, which is
+        closed, not open (docs/auth-headers.md section 2f).
         """
-        if header is None:
+        credential = self._carries_credential(video, url, header)
+        self._load_carries_credential = credential
+        options = []
+        if header is not None:
+            options.append(per_file_header_option([header]))
+        if credential:
+            options.append(NO_REDIRECTS_OPTION)
+        if not options:
             self._player.play(url)
             return url
         try:
             self._player.command("loadfile", url, "replace", -1,
-                                 per_file_header_option([header]))
+                                 ",".join(options))
             return url
         except _mpv_errors:
             raise                 # mpv is gone; the caller handles that
         except Exception:
             # Never the exception text: libmpv and jsonipc can echo the
             # command's arguments, which hold the token.
-            log.warning("mpv would not take a per-file http-header-fields; "
-                        "falling back to a token in the URL")
-        url = self._fall_back_to_url_token(video, url)
+            log.warning("mpv would not take per-file loadfile options; "
+                        "refusing redirects for all of it, and putting the "
+                        "token in the URL instead of a header")
+        if not self._refuse_redirects_globally():
+            log.error("mpv would not refuse HTTP redirects either; not "
+                      "loading a file that carries a credential.")
+            self._load_error_detail = (
+                "mpv cannot be told not to follow redirects")
+            self._load_failed.set()
+            return url
+        if header is not None:
+            url = self._fall_back_to_url_token(video, url)
         self._player.play(url)
         return url
 
@@ -3500,6 +3620,8 @@ class PlayerManager(AudioMixin, ReportingMixin, WindowMixin):
         self._load_failed.clear()
         self._load_completed.clear()
         self._load_error_detail = None
+        self._load_open_failed = False
+        self._load_carries_credential = False
         # Keep the armed geometry equal to the window's live size, so X11's
         # re-apply on the coming VO reconfig lands on the size the user has.
         self._sync_window_geometry()
@@ -3540,7 +3662,9 @@ class PlayerManager(AudioMixin, ReportingMixin, WindowMixin):
                         log.debug("could not hold the load paused",
                                   exc_info=True)
                 self.url = self._load_file(video, self.url, auth_header)
-                loaded = wait_property(
+                # _load_file fails the start itself when it would not load
+                # (redirects could not be refused): nothing to wait for.
+                loaded = not self._load_failed.is_set() and wait_property(
                     self._player,
                     "duration",
                     lambda x: x is not None,
@@ -3565,6 +3689,12 @@ class PlayerManager(AudioMixin, ReportingMixin, WindowMixin):
             # with a cause), or nothing arrived within playback_timeout.
             errored = self._load_failed.is_set()
             detail = self._load_error_detail or last_mpv_error()
+            if (errored and self._load_open_failed
+                    and self._load_carries_credential):
+                # A refused redirect (section 2h) fails exactly like this,
+                # and so do a 401 and a 404: a possibility, not a diagnosis.
+                hint = _redirect_hint()
+                detail = "%s. %s" % (detail, hint) if detail else hint
             if errored:
                 log.error("Could not load media: %s", detail or "unknown error")
             else:

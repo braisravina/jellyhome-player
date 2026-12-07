@@ -496,6 +496,12 @@ class FakeMPV:
         # `_refuse_per_file` rejects that loadfile, as mpv < 0.38 does.
         self._file_header_fields = []
         self._refuse_per_file = False
+        # FFmpeg options mpv passes to every open; the player only ever
+        # APPENDS `max_redirects=0`, and only on an mpv that refused per-file
+        # options (docs/auth-headers.md 2h). `_refuse_lavf_append` makes
+        # that append fail too.
+        self.stream_lavf_o = {}
+        self._refuse_lavf_append = False
         # mpv's default; the player switches it off on every new handle
         # (`_disable_ytdl_fallback`, F57).
         self.ytdl = True
@@ -753,6 +759,12 @@ class FakeMPV:
         self._journal.record("mpv", "cmd", args[0] if args else "",
                              " ".join(str(a) for a in args[1:]) or _UNSET)
         self._section_command(args)
+        if args[:3] == ("change-list", "stream-lavf-o", "append"):
+            if self._refuse_lavf_append:
+                raise RuntimeError("Invalid parameter")
+            key, _, value = str(args[3]).partition("=")
+            self.__dict__["stream_lavf_o"] = dict(self.stream_lavf_o,
+                                                  **{key: value})
         if len(args) == 2 and args[0] == "get_property":
             # jsonipc's spelling of _get_property, and it has to answer
             # the same thing: a read the two backends disagree about is a
@@ -787,20 +799,25 @@ class FakeMPV:
         self._enabled = [n for n in self._enabled if n != name]
 
     def _load_with_file_header(self, args):
-        """``loadfile <url> replace -1 http-header-fields=%N%...``: the file
-        and its own header. Journalled as ``mpv.file-header=[...]`` then the
-        same ``mpv.play`` a plain load records. The options string itself is
-        kept out of ``commands`` and the journal -- it is the token."""
+        """``loadfile <url> replace -1 <options>``: the file with its own
+        header and/or redirect refusal. Journalled as ``mpv.file-header=
+        [...]`` (when it has a header), ``mpv.file-no-redirects`` (when it
+        refuses redirects), then the same ``mpv.play`` a plain load records.
+        The options string itself is kept out of ``commands`` and the
+        journal -- it holds the token."""
         if self._refuse_per_file:
             raise RuntimeError("Invalid parameter")
-        from tests._perfile_mpv import decode_option
+        from tests._perfile_mpv import decode_option, refuses_redirects
 
         if args[2:4] != ("replace", -1):
             raise RuntimeError("Invalid parameter")
         fields = decode_option(args[4])
         self.commands.append(("loadfile", args[1], "replace", -1,
-                              "<per-file http-header-fields>"))
-        self._journal.record("mpv", "file-header", None, fields)
+                              "<per-file options>"))
+        if fields:
+            self._journal.record("mpv", "file-header", None, fields)
+        if refuses_redirects(args[4]):
+            self._journal.record("mpv", "file-no-redirects")
         self._play(args[1], fields)
 
     def file_header_fields(self):

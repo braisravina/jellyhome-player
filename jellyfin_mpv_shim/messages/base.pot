@@ -7118,6 +7118,19 @@ msgstr ""
 msgid "SyncPlay enabled"
 msgstr ""
 
+#. Second line of the "Could not play this item" error, shown when the
+#. server address could not be opened. The app never follows a redirect
+#. while sending the sign-in, so a server or proxy that redirects (for
+#. example from http to https) makes playback fail. "Add the server
+#. again" refers to the Add Server page; "URL" matches its "Server URL"
+#. field.
+#: jellyfin_mpv_shim/player.py
+msgid ""
+"If your server or a proxy in front of it redirects this address (for example "
+"from http to https), this app won't follow the redirect with your sign-in. "
+"Add the server again using the URL it redirects to."
+msgstr ""
+
 #. Shown over the video while the next item is being opened.
 #: jellyfin_mpv_shim/player.py
 msgid "Please wait, loading..."

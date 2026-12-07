@@ -105,9 +105,24 @@ class _Origin:
                         user=USER_TOKEN in (got or ""),
                         query_token=TOKEN in urllib.parse.unquote(
                             parsed.query)))
-                body = SRT if parsed.path.endswith(".srt") else WAV
+                q = urllib.parse.parse_qs(parsed.query)
+                status, extra = 200, []
+                if parsed.path == "/redir":
+                    # a redirect, to `to`, with status `code` (302 default)
+                    status = int(q.get("code", ["302"])[0])
+                    extra = [("Location", q["to"][0])]
+                    body = b""
+                elif parsed.path == "/master.m3u8":
+                    body = ("#EXTM3U\n#EXT-X-VERSION:3\n"
+                            "#EXT-X-TARGETDURATION:2\n"
+                            "#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:2.0,\n%s\n"
+                            "#EXT-X-ENDLIST\n" % q["seg"][0]).encode()
+                else:
+                    body = SRT if parsed.path.endswith(".srt") else WAV
                 try:
-                    self.send_response(200)
+                    self.send_response(status)
+                    for k, v in extra:
+                        self.send_header(k, v)
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
@@ -122,8 +137,9 @@ class _Origin:
         threading.Thread(target=self.server.serve_forever,
                          daemon=True).start()
 
-    def url(self, path, tag):
-        return "%s%s?tag=%s" % (self.base, path, tag)
+    def url(self, path, tag, **query):
+        return "%s%s?%s" % (self.base, path, urllib.parse.urlencode(
+            dict(tag=tag, **query)))
 
     def hits(self, tag):
         with self.lock:
@@ -175,9 +191,22 @@ class _RealMpvCase(unittest.TestCase):
         self.addCleanup(self.ours.close)
         self.addCleanup(self.theirs.close)
         self.player = self._mpv()
-        self.pm = NS(_player=self.player, _mpv_alive=True,
-                     _fall_back_to_url_token=PlayerManager
-                     ._fall_back_to_url_token)
+        self.pm = self._manager(self.player)
+
+    def _manager(self, player):
+        """What `_load_file` and `_clear_inherited_headers` need of the
+        player manager, around a real mpv handle."""
+        from threading import Event
+
+        PM = self.PM
+        pm = NS(_player=player, _mpv_alive=True, _headers_cleared_on=None,
+                _redirects_refused_on=None, _load_failed=Event(),
+                _load_error_detail=None,
+                _fall_back_to_url_token=PM._fall_back_to_url_token,
+                _carries_credential=PM._carries_credential)
+        pm._refuse_redirects_globally = types.MethodType(
+            PM._refuse_redirects_globally, pm)
+        return pm
 
     def _mpv(self):
         if h.BACKEND == "jsonipc":
@@ -300,8 +329,7 @@ class PerFileAuthOnRealMpvTest(_RealMpvCase):
                   "no longer reproduces, so the test above proves nothing")
 
     def test_a_refused_shape_falls_back_to_a_url_token_not_the_global(self):
-        pm = NS(_player=_OldShape(self.player), _mpv_alive=True,
-                _fall_back_to_url_token=self.PM._fall_back_to_url_token)
+        pm = self._manager(_OldShape(self.player))
         with self.assertLogs("player", "WARNING") as logs:
             video = self._load("old", header=True, pm=pm)
         self.assertFalse(video.auth_via_header)
@@ -309,6 +337,9 @@ class PerFileAuthOnRealMpvTest(_RealMpvCase):
         self.assertTrue(hits and all(e["query_token"] and not e["auth"]
                                      for e in hits))
         self.assertEqual(self._get("http_header_fields"), [])
+        # redirects are refused for the whole of that mpv instead (2h)
+        self.assertEqual((self._get("stream_lavf_o") or {}).get(
+            "max_redirects"), "0")
         self.assertNotIn(TOKEN, "\n".join(logs.output))
 
     def test_a_retry_and_a_change_of_item_each_get_their_own_answer(self):
@@ -319,6 +350,110 @@ class PerFileAuthOnRealMpvTest(_RealMpvCase):
             self.assertTrue(hits, tag)
             self.assertTrue(all(e["exact"] == header and e["auth"] == header
                                 for e in hits), tag)
+
+
+@unittest.skipUnless(_AVAILABLE, "needs a real mpv for the %s backend"
+                     % h.BACKEND)
+class RedirectsOnRealMpvTest(_RealMpvCase):
+    """No credential follows a redirect (F57; docs/auth-headers.md section
+    2h). mpv re-sends a file's headers to wherever a redirect points, and a
+    redirect can echo a URL holding ApiKey to another host; the player's
+    credential-bearing loads carry a per-file ``max_redirects=0``."""
+
+    def _redirect_load(self, tag, header, to, code="302", apikey=False,
+                       pm=None):
+        """The player's own load of our URL that redirects to ``to``.
+        Returns whether mpv opened anything."""
+        pm = pm or self.pm
+        video = self._video(header)
+        query = dict(to=to, code=code)
+        if apikey:
+            query["ApiKey"] = TOKEN
+        url, auth = self.PM._auth_header_for_load(
+            pm, video, self.ours.url("/redir", tag, **query))
+        self.PM._load_file(pm, video, url, auth)
+        return _wait(lambda: self._get("duration"), 3)
+
+    def _nothing_reached_them(self, tag):
+        time.sleep(0.3)
+        leaked = [e for e in self.theirs.hits(tag)
+                  if e["auth"] or e["query_token"]]
+        self.assertEqual(leaked, [], "a credential followed the redirect")
+
+    def test_a_header_load_does_not_follow_it(self):
+        for code in ("301", "302", "307", "308"):
+            tag = "hdr" + code
+            opened = self._redirect_load(
+                tag, True, self.theirs.url("/media.wav", tag), code=code)
+            self.assertFalse(opened)
+            self.assertEqual(self.theirs.hits(tag), [])
+            self.assertTrue(all(e["exact"] for e in self.ours.hits(tag)))
+
+    def test_an_apikey_load_does_not_follow_an_echoing_portal(self):
+        """A login portal that puts the original URL -- ApiKey and all --
+        in its own query (rd=)."""
+        src = self.ours.url("/media.wav", "echo", ApiKey=TOKEN)
+        self._redirect_load("echo", False,
+                            self.theirs.url("/login", "echo", rd=src),
+                            apikey=True)
+        self._nothing_reached_them("echo")
+        self.assertEqual(self.theirs.hits("echo"), [])
+
+    def test_the_files_own_subtitle_does_not_follow_it(self):
+        self._load("base", header=True)
+        done = threading.Event()
+        self.player.command_async(
+            "sub-add", self.ours.url("/redir", "subr",
+                                     to=self.theirs.url("/s.srt", "subr")),
+            "auto", callback=lambda e, r: done.set())
+        done.wait(5)
+        self._nothing_reached_them("subr")
+        self.assertEqual(self.theirs.hits("subr"), [])
+
+    def test_an_hls_segment_redirect_carries_no_credential(self):
+        """The demuxer's segment retry opens without the file's options --
+        and without its header -- so whatever reaches them has nothing."""
+        seg = self.ours.url("/redir", "hls",
+                            to=self.theirs.url("/seg.wav", "hls"))
+        video = self._video(True)
+        url, auth = self.PM._auth_header_for_load(
+            self.pm, video, self.ours.url("/master.m3u8", "hls", seg=seg))
+        self.PM._load_file(self.pm, video, url, auth)
+        _wait(lambda: self.theirs.hits("hls"), 3)
+        self._nothing_reached_them("hls")
+
+    def test_the_control_without_it_the_header_follows(self):
+        """The previous code's load, header only: what this prevents."""
+        from jellyfin_mpv_shim.player import per_file_header_option
+
+        self.player.command("loadfile", self.ours.url(
+            "/redir", "ctl", to=self.theirs.url("/media.wav", "ctl")),
+            "replace", -1, per_file_header_option(["Authorization: " + HEADER]))
+        _wait(lambda: self.theirs.hits("ctl"), 3)
+        self.assertTrue([e for e in self.theirs.hits("ctl") if e["auth"]])
+
+    def test_the_cost_a_same_origin_redirect_fails_too(self):
+        opened = self._redirect_load("same", True,
+                                     self.ours.url("/media.wav", "same2"))
+        self.assertFalse(opened)
+        self.assertEqual(self.ours.hits("same2"), [])
+
+    def test_a_credential_free_foreign_load_still_follows_it(self):
+        video = self._video(False)
+        url = self.theirs.url("/redir", "free",
+                              to=self.theirs.url("/media.wav", "free2"))
+        self.PM._load_file(self.pm, video, url, None)
+        self.assertTrue(_wait(lambda: self._get("duration"), 3))
+        self.assertTrue(self.theirs.hits("free2"))
+
+    def test_an_mpv_without_per_file_options_refuses_them_all(self):
+        pm = self._manager(_OldShape(self.player))
+        with self.assertLogs("player", "WARNING"):
+            self._redirect_load("old", True,
+                                self.theirs.url("/media.wav", "old"), pm=pm)
+        self._nothing_reached_them("old")
+        self.assertEqual(self.theirs.hits("old"), [])
+        self.assertIs(pm._redirects_refused_on, pm._player)
 
 
 def _conf_value(fields):
@@ -370,9 +505,7 @@ class InheritedHeadersOnRealMpvTest(_RealMpvCase):
 
     def _use(self, source, clear=True):
         self.player = self._mpv(source)
-        self.pm = NS(_player=self.player, _mpv_alive=True,
-                     _headers_cleared_on=None,
-                     _fall_back_to_url_token=self.PM._fall_back_to_url_token)
+        self.pm = self._manager(self.player)
         self.assertTrue(any(USER_TOKEN in f
                             for f in self._get("http_header_fields") or []),
                         "the %s header never reached mpv" % source)

@@ -234,6 +234,107 @@ class InheritedGlobalHeadersTest(unittest.TestCase):
         self.assertIs(pm._headers_cleared_on, pm._player)
 
 
+NO_REDIRECTS = "mpv.file-no-redirects"
+
+
+class RedirectRefusalTest(unittest.TestCase):
+    """Every load that carries a credential refuses HTTP redirects for that
+    file, through the real `_play_media`; a failed one says a redirect may
+    be why (F57; docs/auth-headers.md section 2h)."""
+
+    def _start(self, pm, video, url, end_file=None):
+        """`end_file`: an end-file event mpv reports for the load, instead
+        of the file opening."""
+        errors = []
+        pm.on_load_error = errors.append
+
+        def respond():
+            if end_file is not None:
+                pm._on_end_file(end_file)
+            else:
+                pm._player.fire_property("duration", 100.0)
+        timer = threading.Timer(0.2, respond)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        with mock.patch.object(player_module.settings, "playback_timeout", 2):
+            pm._play_media(video, url, is_initial_play=True)
+        return errors
+
+    def test_a_header_load_refuses_redirects(self):
+        pm = _build(self)
+        self._start(pm, _video("A", with_header=True),
+                    SERVER + "/Videos/A/stream")
+        pm.journal.order(FILE_HEADER, NO_REDIRECTS, "mpv.play")
+
+    def test_an_apikey_load_refuses_redirects(self):
+        pm = _build(self)
+        self._start(pm, _video("B", with_header=False),
+                    SERVER + "/Videos/B/stream?ApiKey=" + TOKEN)
+        self.assertEqual(pm.journal.count(FILE_HEADER), 0)
+        pm.journal.order(NO_REDIRECTS, "mpv.play")
+
+    def test_a_credential_free_foreign_load_still_follows_them(self):
+        pm = _build(self)
+        self._start(pm, _video("C", with_header=False),
+                    "https://cdn.example.invalid/c.mkv")
+        self.assertEqual(pm.journal.count(NO_REDIRECTS), 0)
+        self.assertEqual(pm.journal.count("mpv.play"), 1)
+
+    def test_an_mpv_without_per_file_options_refuses_them_globally(self):
+        pm = _build(self)
+        pm._player._refuse_per_file = True
+        video = _video("A", with_header=True)
+        self._start(pm, video, SERVER + "/Videos/A/stream")
+        self.assertEqual(pm._player.stream_lavf_o, {"max_redirects": "0"})
+        pm.journal.order("mpv.cmd:change-list", "mpv.play")
+        self.assertIn("ApiKey=" + TOKEN, pm.journal.entries("mpv.play")[-1])
+        self.assertEqual(_credential_writes(pm), [])
+
+    def test_and_if_that_fails_too_nothing_loads(self):
+        pm = _build(self)
+        pm._player._refuse_per_file = True
+        pm._player._refuse_lavf_append = True
+        video = _video("A", with_header=True)
+        with self.assertLogs(player_module.log, "ERROR") as logs:
+            errors = self._start(pm, video, SERVER + "/Videos/A/stream")
+        self.assertEqual(pm.journal.count("mpv.play"), 0)
+        self.assertEqual(pm._failed_playback[0], video)
+        self.assertEqual(len(errors), 1)
+        self.assertNotIn(TOKEN, " ".join(logs.output))
+
+    def _hint(self):
+        return player_module._redirect_hint()
+
+    def test_an_unopenable_credential_load_gets_the_hint(self):
+        pm = _build(self)
+        errors = self._start(
+            pm, _video("A", with_header=True), SERVER + "/Videos/A/stream",
+            end_file={"reason": "error", "file_error": "loading failed"})
+        self.assertEqual(len(errors), 1)
+        self.assertIn(self._hint(), errors[0]["detail"])
+        self.assertTrue(errors[0]["detail"].startswith("loading failed"))
+        self.assertNotIn(TOKEN, errors[0]["detail"])
+
+    def test_an_unplayable_file_does_not(self):
+        """Opened, then not playable: no redirect involved."""
+        pm = _build(self)
+        errors = self._start(
+            pm, _video("A", with_header=True), SERVER + "/Videos/A/stream",
+            end_file={"reason": "error",
+                      "file_error": "unrecognized file format"})
+        self.assertEqual(len(errors), 1)
+        self.assertNotIn(self._hint(), errors[0]["detail"])
+
+    def test_nor_does_a_credential_free_load(self):
+        pm = _build(self)
+        errors = self._start(
+            pm, _video("C", with_header=False),
+            "https://cdn.example.invalid/c.mkv",
+            end_file={"reason": "error", "file_error": "loading failed"})
+        self.assertEqual(len(errors), 1)
+        self.assertNotIn(self._hint(), errors[0]["detail"] or "")
+
+
 class OverlappingLoadsTest(unittest.TestCase):
     """G3 against the real lock: B's load cannot run while A's load holds
     `_lock`, so nothing A fetches during its load sees B's header."""

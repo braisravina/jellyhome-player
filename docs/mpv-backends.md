@@ -450,7 +450,10 @@ The Authorization header goes to mpv as the loaded file's own option
 (`loadfile <url> replace -1 http-header-fields=…`), which mpv drops when the
 next file starts, so it cannot outlive its item. The global option's only
 write is an empty list when each mpv is built, so a value from the user's
-`mpv.conf` or startup options goes nowhere (`docs/auth-headers.md` section 2g). The rest of this section is
+`mpv.conf` or startup options goes nowhere (`docs/auth-headers.md` section 2g).
+A load that carries a credential also refuses redirects for that file
+(`stream-lavf-o-append=%15%max_redirects=0`, section 2h), because FFmpeg re-sends
+the file's headers to any redirect target. The rest of this section is
 why it once had to be cleared, kept because the same trap applies to any global
 option; the current design is `docs/auth-headers.md` section 2c.
 

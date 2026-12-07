@@ -12,8 +12,10 @@ start had committed to anything -- so:
 * **G3.** Two overlapping starts: the second installed the header while the
   first, whose subtitle is on another host, was still loading.
 
-Now ``play()`` only *decides* (``_decide_auth_header``), and the global
-option is never written at all: ``_play_media``, under ``_lock``, hands mpv
+Now ``play()`` only *decides* (``_decide_auth_header``), and the header never
+goes into the global option (whose only write is the empty list
+``_clear_inherited_headers`` puts there when mpv is built, outside any
+start): ``_play_media``, under ``_lock``, hands mpv
 the header as the new file's own option (``_auth_header_for_load``,
 ``_load_file``), which mpv applies only once that file starts. These tests
 pin both halves. The real ``_play_media`` is pinned by
@@ -108,9 +110,9 @@ class _FakeMpv(PerFileHeaders):
         self.requests = []
         self.load_locked = []
 
-    def _perfile_load(self, url, fields):
+    def _perfile_load(self, url, fields, no_redirects=False):
         self.load_locked.append(self._pm._lock._is_owned())
-        PerFileHeaders._perfile_load(self, url, fields)
+        PerFileHeaders._perfile_load(self, url, fields, no_redirects)
 
     def command_async(self, cmd, url, *a, **kw):
         self.requests.append((url, list(self.http_header_fields)))
@@ -199,7 +201,7 @@ class _Base(unittest.TestCase):
 class PlayWritesNothingTest(_Base):
     """The property G2 and G3 both rest on: no path through `play()` gives
     mpv a header. Only the load does, with the file, under `_lock` -- and
-    nothing writes the global option at all."""
+    no start writes the global option at all."""
 
     def _writes_outside_the_load(self, pm):
         return (pm._player.global_writes

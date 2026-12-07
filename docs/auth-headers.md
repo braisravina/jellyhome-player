@@ -194,10 +194,11 @@ leaking, and the pre-0.38 fall-back).
 
 **Remediated and regression-tested:** G1 (section 2b), G2 and G3 (section
 2c), the asynchronous `sub-add` (section 2c), the yt-dlp fallback (section
-2e), and a global header inherited from `mpv.conf` or startup options
-(section 2g). That is a claim about those paths. It is **not** a claim that
-every way the token could reach another host is closed. **F57 stays open
-until redirects are handled.**
+2e), a global header inherited from `mpv.conf` or startup options (section
+2g), and redirects (section 2h). That is every path this audit found; what
+remains is listed below as outside what the player controls. It is a claim
+about those paths, **not** proof that no other way for the token to reach
+another host exists.
 
 **Measured 2026-12-04** with the player's own `_auth_header_for_load`,
 `_load_file` and `_disable_ytdl_fallback` against real mpv 0.40 / FFmpeg 7.1,
@@ -223,20 +224,11 @@ offline (loopback only, no route out), synthetic token, two local origins.
 Every other row held on both backends. Raw results and the harness:
 `~/jh-release-baseline-107c98b4/f57-perfile/`.
 
-**Confirmed and not remediated:**
-
-- **Redirects followed by mpv.** A header set through `http-header-fields` --
-  global or per-file alike -- is re-sent to the redirect target whatever its
-  origin: a different port or a different host name, for the stream and for
-  `sub-add`. Every file the header is given to is same-origin, so reaching
-  another host needs our server, or a reverse proxy in front of it, to
-  redirect there. A token in the URL (`ApiKey=`) is not carried by mpv to the
-  target; it arrives there only if the redirect's `Location` itself contains
-  it (a proxy echoing the original URL into `?rd=`, for instance).
-  `stream-lavf-o=max_redirects=0` stops it but also fails same-origin
-  redirects. The requests this client makes itself are not affected:
-  `requests` drops `Authorization` on a redirect to another host, a port
-  change or https-to-http.
+**Redirects, remediated 2026-12-06** (section 2h): mpv re-sent the header,
+per-file or global, to any redirect target, and a redirect could echo an
+`ApiKey` URL to another host. Every credential-bearing load now refuses
+redirects for its file; the cost is that a server or proxy redirecting our
+own URLs fails playback, with a hint.
 
 **Outside what the player controls:**
 
@@ -380,6 +372,75 @@ initialisation, measured with the same harness, identical on both backends:
 
 These are the user's own configuration and code, running inside mpv with the
 same access the player has; the player does not try to police them.
+
+## 2h. No credential follows a redirect
+
+mpv hands a file's headers to FFmpeg, and FFmpeg re-sends them to wherever a
+redirect points -- per-file or global alike, whatever the target's origin. A
+token in the URL (`ApiKey=`) is not carried across by itself, but a redirect
+can echo it: a login portal in front of the server that puts the original
+URL into its own query (`rd=…`) receives it. Measured on both backends for
+301, 302, 307 and 308, for the stream, a `sub-add` and an HLS segment.
+
+So every load that carries a credential refuses redirects for that file.
+`_load_file` adds `stream-lavf-o-append=%15%max_redirects=0`
+(`NO_REDIRECTS_OPTION`) to the same per-file `loadfile` options as the
+header:
+
+- **Which loads:** any that carries a credential (`_carries_credential`) --
+  the Authorization header, or our own server's URL (which carries `ApiKey`
+  when the header is off), or a sidecar of ours the file will add. A load
+  with nothing of ours in it (another host's file, no sidecar of ours) is a
+  plain load and follows redirects as before. A per-file option covers every
+  open during that file, so a foreign subtitle added to a credential-bearing
+  file cannot follow a redirect either.
+- **`-append`**, so a `stream-lavf-o` the user set in `mpv.conf` still
+  applies (measured: merged during the file, the user's value alone again for
+  the next one).
+- **No credential is retried.** mpv reports a refused redirect as an ordinary
+  open failure (`loading failed`, `MPV_ERROR_LOADING_FAILED`) with no status
+  and no target, the same as a 401 or a 404, so the player cannot tell a
+  redirect from those without a request of its own -- and it makes none. The
+  start fails. When a credential-bearing load fails to open, the error adds
+  that a redirect may be why and that the fix is to add the server again with
+  the address it redirects to (for example its `https://` address). A file
+  that opened and then would not play does not get the hint.
+- **An mpv without per-file options** (older than 0.38, section 2f): the
+  first such load appends `max_redirects=0` to the **global** `stream-lavf-o`
+  and reads it back (`_refuse_redirects_globally`), once per mpv. That is
+  sticky by design -- a leftover "no redirects" can only fail a load, never
+  leak a credential -- and costs that mpv every redirect, credential or not.
+  If that cannot be put in force either, nothing is loaded and the start
+  fails.
+
+**What it costs.** A server or reverse proxy that redirects our own URLs --
+`http://` to `https://`, a moved base path, a single-sign-on gateway -- now
+fails playback with the hint, where it used to play (and send the credential
+to the target). The fix on the user's side is the address the server is
+really at. The requests this client makes itself are unaffected: `requests`
+drops `Authorization` on a redirect to another host, a port change or
+https-to-http.
+
+**Measured 2026-12-06**, real mpv 0.40 / FFmpeg 7.1, both backends, loopback
+only, synthetic token (`tests/integration/test_realmpv_perfile_auth.py`,
+`RedirectsOnRealMpvTest`; harness in
+`~/jh-release-baseline-107c98b4/f57-redirect/`). Identical on both backends:
+
+| Case | Without the option | With it |
+|---|---|---|
+| Header load, our URL 301/302/307/308 to another origin | the target got the header | target never contacted; load fails |
+| `ApiKey` load, redirect to a portal echoing the URL in `rd=` | the portal got the token | portal never contacted |
+| The file's own `sub-add` redirecting away | the target got the header | target never contacted |
+| HLS: playlist on our origin, segment redirecting away | the target got the header | the target got the segment request **without** any credential (FFmpeg's HLS demuxer retries a failed segment without the file's options or headers) |
+| HLS: the playlist itself redirecting away | the target got the header | target never contacted |
+| Same-origin redirect | followed | **fails too** (the cost) |
+| Credential-free foreign file that redirects | followed | still followed (not a credential load) |
+| mpv rejecting per-file options (pre-0.38 shape, simulated) | -- | global append in force, target never contacted |
+
+**Not covered:** an FFmpeg without the `max_redirects` option of its HTTP
+protocol (it is in the FFmpeg 7.1 measured here; older builds are not
+measured) would ignore it; and, as in section 2g, the user's own scripts and
+auto-profiles can change `stream-lavf-o` after the player has.
 
 ## 3. The invariant across both
 

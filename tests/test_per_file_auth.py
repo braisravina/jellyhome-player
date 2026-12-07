@@ -93,11 +93,14 @@ class _Mpv(PerFileHeaders):
 
 
 def _pm(player=None):
+    from threading import Event
     from jellyfin_mpv_shim.player import PlayerManager
 
     pm = PlayerManager.__new__(PlayerManager)
     pm._player = player or _Mpv()
     pm._mpv_alive = True
+    pm._load_failed = Event()
+    pm._load_error_detail = None
     return pm
 
 
@@ -119,23 +122,58 @@ class LoadFileTest(unittest.TestCase):
     URL = SERVER + "/Videos/i1/stream?static=true"
 
     def test_the_header_is_this_files_option(self):
-        from jellyfin_mpv_shim.player import per_file_header_option
+        from jellyfin_mpv_shim.player import (NO_REDIRECTS_OPTION,
+                                              per_file_header_option)
 
         pm = _pm()
         url = pm._load_file(_video(), self.URL, REAL_SHAPE)
         self.assertEqual(url, self.URL)
         self.assertEqual(pm._player.commands, [(
             "loadfile", self.URL, "replace", -1,
-            per_file_header_option([REAL_SHAPE]))])
+            per_file_header_option([REAL_SHAPE]) + "," + NO_REDIRECTS_OPTION)])
+        self.assertEqual(pm._player.load_refuses_redirects, [True])
         self.assertEqual(pm._player.http_header_fields, [REAL_SHAPE])
         self.assertEqual(pm._player.global_writes, [])
 
-    def test_no_header_is_a_plain_load(self):
+    def test_no_header_on_our_server_still_refuses_redirects(self):
+        """Our own URL without the header carries ApiKey, which a redirect
+        can echo to another host (a login portal's rd=)."""
+        from jellyfin_mpv_shim.player import NO_REDIRECTS_OPTION
+
         pm = _pm()
-        pm._load_file(_video(False), self.URL, None)
-        self.assertEqual(pm._player.commands, [])
-        self.assertEqual(pm._player.loads, [(self.URL, [])])
+        url = self.URL + "&ApiKey=" + TOKEN
+        pm._load_file(_video(False), url, None)
+        self.assertEqual(pm._player.commands, [(
+            "loadfile", url, "replace", -1, NO_REDIRECTS_OPTION)])
+        self.assertEqual(pm._player.loads, [(url, [])])
+        self.assertEqual(pm._player.load_refuses_redirects, [True])
         self.assertEqual(pm._player.global_writes, [])
+
+    def test_a_credential_free_foreign_file_is_a_plain_load(self):
+        """Nothing of ours in it: redirects are followed as before."""
+        pm = _pm()
+        pm._load_file(_video(False), "https://cdn.example.invalid/m.mkv",
+                      None)
+        self.assertEqual(pm._player.commands, [])
+        self.assertEqual(pm._player.loads,
+                         [("https://cdn.example.invalid/m.mkv", [])])
+        self.assertEqual(pm._player.load_refuses_redirects, [False])
+
+    def test_a_foreign_file_with_our_sidecar_refuses_redirects(self):
+        """A sidecar of ours carries ApiKey and is opened during the file,
+        under the file's options."""
+        pm = _pm()
+        video = _video(False)
+        video.subtitle_url = {3: SERVER + "/Videos/i1/Subtitles/3/Stream.srt"
+                                     "?ApiKey=" + TOKEN}
+        pm._load_file(video, "https://cdn.example.invalid/m.mkv", None)
+        self.assertEqual(pm._player.load_refuses_redirects, [True])
+
+    def test_an_unanswerable_video_counts_as_carrying_a_credential(self):
+        from jellyfin_mpv_shim.player import PlayerManager
+
+        self.assertTrue(PlayerManager._carries_credential(
+            NS(), "https://cdn.example.invalid/m.mkv", None))
 
     def test_a_rejected_load_falls_back_to_a_url_token(self):
         pm = _pm()
@@ -149,6 +187,40 @@ class LoadFileTest(unittest.TestCase):
         self.assertEqual(pm._player.loads, [(url, [])])
         self.assertEqual(pm._player.global_writes, [],
                          "the fall-back must never be the global option")
+        # ...and redirects are refused for that whole mpv instead
+        self.assertEqual(pm._player.stream_lavf_o, {"max_redirects": "0"})
+        self.assertEqual(pm._player.load_refuses_redirects, [True])
+        self.assertIs(pm._redirects_refused_on, pm._player)
+        self.assertNotIn(TOKEN, "\n".join(logs.output))
+
+    def test_the_global_refusal_is_made_once_per_mpv(self):
+        pm = _pm()
+        pm._player.refuse_per_file = True
+        pm._load_file(_video(), self.URL, REAL_SHAPE)
+        pm._load_file(_video(), self.URL, REAL_SHAPE)
+        appends = [c for c in pm._player.commands if c[0] == "change-list"]
+        self.assertEqual(len(appends), 1)
+        self.assertEqual(pm._player.load_refuses_redirects, [True, True])
+
+    def test_no_way_to_refuse_redirects_loads_nothing(self):
+        """Neither per-file options nor the global append take: the start
+        fails rather than load a credential that would follow a redirect."""
+        class Stubborn(_Mpv):
+            def command(self, *args):
+                self.commands.append(args)
+                if args[0] == "change-list":
+                    return            # accepted, and nothing changes
+                self._perfile_command(args)
+
+        pm = _pm(Stubborn())
+        pm._player.refuse_per_file = True
+        video = _video()
+        with self.assertLogs("player", "WARNING") as logs:
+            pm._load_file(video, self.URL, REAL_SHAPE)
+        self.assertEqual(pm._player.loads, [])
+        self.assertTrue(pm._load_failed.is_set())
+        self.assertIsNotNone(pm._load_error_detail)
+        self.assertIsNone(pm._redirects_refused_on)
         self.assertNotIn(TOKEN, "\n".join(logs.output))
 
     def test_the_error_text_is_not_logged(self):
@@ -161,6 +233,7 @@ class LoadFileTest(unittest.TestCase):
         with self.assertLogs("player", "DEBUG") as logs:
             pm._load_file(_video(), self.URL, REAL_SHAPE)
         self.assertNotIn(TOKEN, "\n".join(logs.output))
+        self.assertEqual(pm._player.loads, [])     # failed closed
 
     def test_a_foreign_url_gains_nothing_in_the_fall_back(self):
         pm = _pm()
@@ -182,6 +255,23 @@ class LoadFileTest(unittest.TestCase):
             pm._load_file(video, self.URL, REAL_SHAPE)
         self.assertEqual(pm._player.loads, [])
         self.assertTrue(video.auth_via_header)
+
+
+class OpenFailureTest(unittest.TestCase):
+    """`_end_file_open_failed`: only "the file could not be opened" -- the
+    way a refused redirect, a 401 or a 404 end -- earns the redirect hint."""
+
+    def test_the_shapes(self):
+        from jellyfin_mpv_shim.player import _end_file_open_failed as f
+
+        self.assertTrue(f({"reason": "error", "file_error": "loading failed"}))
+        self.assertTrue(f({"event": {"reason": 4, "error": -13}}))
+        self.assertTrue(f(NS(data=NS(reason=4, error=-13))))
+        self.assertFalse(f({"reason": "error",
+                            "file_error": "unrecognized file format"}))
+        self.assertFalse(f(NS(data=NS(reason=4, error=-17))))
+        self.assertFalse(f(None))
+        self.assertFalse(f({"reason": "eof"}))
 
 
 class AuthForLoadTest(unittest.TestCase):
