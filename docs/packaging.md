@@ -337,6 +337,31 @@ already handles, and the icons are prebuilt there. Nothing under `jellyfin_mpv_s
 first launch until it is allowed in Privacy & Security. Notarizing needs a Developer
 ID, see `macos/README.md`.
 
+**An arm64 job cancelled before it starts is GitHub capacity, not a build failure.**
+GitHub-hosted macOS arm64 jobs (`build-macos (arm64)` on `macos-15`) can be
+cancelled before any runner picks them up. Seen on 6 of 10 attempts between
+2026-11-16 and 2026-12-07. The symptoms are:
+
+- the job ran **zero steps** and has no runner name, and was cancelled after about
+  15 minutes;
+- its annotation reads "The job was not acquired by Runner of type hosted even
+  after multiple attempts", usually with a notice about macOS arm64 capacity.
+
+The other jobs, x86_64 included, run normally in the same run. What to do:
+
+- Use **Re-run failed jobs** on the original workflow run. It reruns only that job,
+  on the same commit and in the same run. Do not use **Re-run all jobs**, which
+  rebuilds every platform, and do not start a new run instead.
+- Do not change the runner label, the pinned dependencies or the tests to get past a
+  capacity failure. Another label changes the toolchain the DMG is built with, and
+  that change belongs in its own reviewed commit.
+- Take release artifacts from one workflow run on the release commit, with every
+  required job passing.
+
+A green `build-macos` job proves the DMG builds and passes its smoke checks
+(architecture, bundle id, signature, `--version`). It is not a test of the app: the
+checks on a real Mac in `docs/native-verification.md` are still needed.
+
 ## 7. The Linux `.deb` (Debian 13, amd64)
 
 `linux/build-deb.sh` builds `publish/Linux/jellyhome-player_<version>-1_amd64.deb` from the HEAD commit and installs
