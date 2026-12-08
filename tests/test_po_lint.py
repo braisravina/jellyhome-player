@@ -1,6 +1,6 @@
 """Translations that raise when formatted are kept out of the build.
 
-Four locales ship one today -- `Páxina %(page) de %(total)` and friends -- and
+Weblate keeps delivering them -- `Páxina %(page) de %(total)` and friends -- and
 neither compiler notices: `msgfmt` exits 0 and the entry lands in the `.mo`,
 where gettext hands it back to be formatted and raise. In three languages that
 one string is the reader's bottom bar, so it raised on every repaint.

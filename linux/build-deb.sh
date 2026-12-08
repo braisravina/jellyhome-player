@@ -172,8 +172,15 @@ echo "== 2/6 compile translations (same filter + compiler as gen_pkg.sh; no GNU 
     n=0
     while read -r po; do
         tmp="$(mktemp)"
-        if python3 tools/po_lint.py --filter "$po" -o "$tmp"; then srcpo="$tmp"; else srcpo="$po"; fi
-        python3 tools/msgfmt.py "$srcpo" -o "${po%.*}.mo"
+        # Fail closed: only the checked copy is compiled. A check that fails, crashes or is killed, or a copy that is
+        # empty or has lost entries, stops the build. Compiling "$po" instead used to ship the crash it exists to stop.
+        if ! python3 tools/po_lint.py --filter "$po" -o "$tmp" || [ ! -s "$tmp" ] \
+                || [ "$(grep -c '^msgid ' "$tmp")" != "$(grep -c '^msgid ' "$po")" ]; then
+            rm -f -- "$tmp"
+            echo "error: could not check $po for crashing translations; not compiling it unchecked" >&2
+            exit 1
+        fi
+        python3 tools/msgfmt.py "$tmp" -o "${po%.*}.mo" || { rm -f -- "$tmp"; exit 1; }
         rm -f -- "$tmp"
         n=$((n+1))
     done < <(find jellyfin_mpv_shim -name '*.po' | sort)

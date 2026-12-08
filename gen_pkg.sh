@@ -83,7 +83,7 @@ function extract_zip {
 function compile_po {
     # $1: .po file, $2: .mo file to write
     #
-    # Filtered before either compiler sees it: four locales ship
+    # Filtered before either compiler sees it: Weblate keeps delivering
     # translations that RAISE when the app formats them, and neither
     # compiler notices -- msgfmt exits 0 and the entry lands in the .mo. The
     # filter marks those entries fuzzy in a throwaway copy, which both
@@ -93,28 +93,39 @@ function compile_po {
     # In front of BOTH compilers rather than in one of them, because
     # covering only the path this machine happens to take is this repo's
     # recurring defect shape (docs/do-not-fix.md).
-    local source="$1"
-    local filtered=""
-    if find_python
+    #
+    # Fail closed: only the checked copy is ever compiled. No Python, a
+    # check that fails, crashes or is killed, and a copy that is empty or
+    # has lost entries all stop the build -- the old fallback compiled the
+    # unchecked catalog with a warning, which shipped the crash. GNU msgfmt
+    # needs no Python, so "no Python" used to mean "nothing checked at all".
+    find_python || {
+        echo "Error: cannot check $1 for crashing translations without" \
+             "Python; not compiling it unchecked." >&2
+        return 1
+    }
+    local filtered
+    filtered="$(mktemp)" || return 1
+    if ! "$PYTHON" "$(dirname "$0")/tools/po_lint.py" \
+            --filter "$1" -o "$filtered" \
+            || [ ! -s "$filtered" ] \
+            || [ "$(grep -c '^msgid ' "$filtered")" \
+                 != "$(grep -c '^msgid ' "$1")" ]
     then
-        filtered="$(mktemp)"
-        if "$PYTHON" "$(dirname "$0")/tools/po_lint.py" \
-                --filter "$1" -o "$filtered"
-        then
-            source="$filtered"
-        else
-            echo "Warning: could not check $1 for crashing translations." >&2
-        fi
+        echo "Error: could not check $1 for crashing translations;" \
+             "not compiling it unchecked." >&2
+        rm -f "$filtered"
+        return 1
     fi
     local status=0
     if command -v msgfmt > /dev/null 2>&1
     then
-        msgfmt "$source" -o "$2" || status=$?
+        msgfmt "$filtered" -o "$2" || status=$?
     else
-        find_python && "$PYTHON" "$(dirname "$0")/tools/msgfmt.py" \
-            "$source" -o "$2" || status=$?
+        "$PYTHON" "$(dirname "$0")/tools/msgfmt.py" \
+            "$filtered" -o "$2" || status=$?
     fi
-    [ -n "$filtered" ] && rm -f "$filtered"
+    rm -f "$filtered"
     return "$status"
 }
 

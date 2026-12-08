@@ -17,9 +17,25 @@ rm -rf __pycache__ dist build/pyinstaller build/mac
 mkdir -p build/mac
 
 # gen_pkg.sh finds the .po files with GNU find syntax, which macOS lacks.
-find jellyfin_mpv_shim/messages -name '*.po' | while read -r po; do
-    python3 -I tools/msgfmt.py "$po" -o "${po%.*}.mo"
-done
+#
+# Through the same check as gen_pkg.sh and build-deb.sh: this runs after
+# gen_pkg.sh in CI and overwrites its .mo files, so without it the DMG
+# shipped every translation that raises when formatted (docs/i18n.md
+# section 8). Fail closed, as there: only the checked copy is compiled.
+# Process substitution, not a pipe, so "exit" stops the script and not
+# just a subshell.
+while read -r po; do
+    checked="$(mktemp)"
+    if ! python3 -I tools/po_lint.py --filter "$po" -o "$checked" \
+            || [ ! -s "$checked" ] \
+            || [ "$(grep -c '^msgid ' "$checked")" != "$(grep -c '^msgid ' "$po")" ]; then
+        rm -f "$checked"
+        echo "error: could not check $po for crashing translations; not compiling it unchecked" >&2
+        exit 1
+    fi
+    python3 -I tools/msgfmt.py "$checked" -o "${po%.*}.mo" || { rm -f "$checked"; exit 1; }
+    rm -f "$checked"
+done < <(find jellyfin_mpv_shim/messages -name '*.po')
 
 # Pillow dlopens the bare name libfribidi.dylib, so the shipped copy needs
 # that file name and install name. macos/pyi_rth_macos.py preloads it.

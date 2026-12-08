@@ -4,11 +4,20 @@
     python3 tools/po_lint.py --fuzzy   <same>      # rewrite in place
     python3 tools/po_lint.py --filter in.po -o out.po
 
-**Four locales ship translations that raise today** -- `ar`, `gl`, `ms` and
-`sk` -- and nothing notices: `msgfmt` exits 0, the entry lands in the `.mo`,
-and gettext hands it back to be formatted and raise. One of them is
-``Page %(page)d of %(total)d`` in the reader's bottom bar, so in Galician,
-Malay and Arabic the reader raises **on every repaint**.
+**Weblate keeps delivering translations that raise** -- `ar`, `gl`, `ms` and
+`sk` at 3.1.0, `ar` and `et` on 2026-12-07 (docs/i18n.md section 8) -- and
+nothing else notices: `msgfmt` exits 0, the entry lands in the `.mo`, and
+gettext hands it back to be formatted and raise. One of them is
+``Page %(page)d of %(total)d`` in the reader's bottom bar, which raises **on
+every repaint**.
+
+**--filter fails closed.** Exit 0 means the copy at ``-o`` is complete and
+checked: it was written beside ``-o``, read back, and renamed into place, so
+it holds every entry of the input and none that raises. A catalog it cannot
+read, or a copy it cannot write, is exit 2 with ``-o`` left as it was --
+never a copy of the unchecked input, because the build scripts compile what
+is at ``-o``. They treat any non-zero exit as fatal, which also covers a
+crash or a kill.
 
 **Filter, do not gate** ([iw]). A broken translation must never reach a build,
 and the way to guarantee that is to drop the entry at compile time rather than
@@ -43,6 +52,7 @@ import os
 import re
 import string
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -271,6 +281,41 @@ def rewrite(lines, bad):
     return out
 
 
+#: Exit status of a --filter that wrote nothing usable. Any non-zero status
+#: means the same to the build scripts: stop, compile nothing.
+FILTER_FAILED = 2
+
+
+class FilterError(Exception):
+    pass
+
+
+def write_filtered(out, lines, bad):
+    """Write ``lines`` with ``bad`` flagged to ``out``, whole or not at all.
+
+    Written beside ``out`` and renamed over it, so ``out`` never holds a
+    partial file; and read back before the rename, so a copy that lost an
+    entry or still holds a crashing one is refused rather than compiled.
+    """
+    expected = sum(1 for e in parse_entries(lines) if not e.obsolete)
+    fd, tmp = tempfile.mkstemp(prefix=".po_lint-", suffix=".po",
+                               dir=os.path.dirname(os.path.abspath(out)))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(rewrite(lines, bad)) + "\n")
+        written, still = offenders(tmp)
+        got = sum(1 for e in parse_entries(written) if not e.obsolete)
+        if got != expected:
+            raise FilterError("%d entries read back, expected %d"
+                              % (got, expected))
+        if still:
+            raise FilterError("%d entries would still raise" % len(still))
+        os.replace(tmp, out)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
 def report(path, bad):
     for entry, exc in bad:
         print("%s: %r -> %s: %s"
@@ -297,13 +342,11 @@ def main(argv=None):
             lines, bad = offenders(path)
         except (OSError, PoError) as exc:
             print("%s: could not read: %s" % (path, exc), file=sys.stderr)
-            # A catalog we cannot read is not a catalog we may silently
-            # compile: for --filter, copy it through and let the compiler
-            # be the one to complain.
+            # A catalog that cannot be checked must not be compiled, and the
+            # build scripts compile whatever --filter leaves at -o. So it is
+            # a failure, with nothing written -- never a copy-through.
             if args.filter:
-                with open(path, "r", encoding="utf-8") as src, \
-                        open(args.out, "w", encoding="utf-8") as dst:
-                    dst.write(src.read())
+                return FILTER_FAILED
             continue
         total += len(bad)
         report(path, bad)
@@ -311,8 +354,12 @@ def main(argv=None):
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write("\n".join(rewrite(lines, bad)) + "\n")
         if args.filter:
-            with open(args.out, "w", encoding="utf-8") as fh:
-                fh.write("\n".join(rewrite(lines, bad)) + "\n")
+            try:
+                write_filtered(args.out, lines, bad)
+            except (OSError, PoError, FilterError) as exc:
+                print("%s: could not write the checked copy: %s"
+                      % (path, exc), file=sys.stderr)
+                return FILTER_FAILED
     if total and not (args.fuzzy or args.filter):
         return 1
     return 0
