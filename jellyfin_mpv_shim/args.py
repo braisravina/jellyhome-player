@@ -7,7 +7,7 @@ directly. Adding a new flag means editing this file and nothing else.
 import argparse
 from typing import NamedTuple, Optional
 
-from .constants import APP_NAME, CLIENT_VERSION
+from .constants import APP_NAME, CLIENT_VERSION, USER_APP_NAME
 
 _args = None
 
@@ -64,7 +64,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--version",
         action="version",
-        version="%(prog)s " + CLIENT_VERSION,
+        # The product's name, not the command's: "JellyHome Player 1.0.0rc1".
+        version=USER_APP_NAME + " " + CLIENT_VERSION,
     )
     parser.add_argument(
         "--config",

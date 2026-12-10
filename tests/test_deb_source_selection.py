@@ -68,7 +68,7 @@ def staged_hash(base):
 
 
 class DebSourceSelectionTest(unittest.TestCase):
-    version = "3.3.0"
+    version = "1.0.0"
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="jh-deb-source-")
@@ -150,7 +150,7 @@ class DebSourceSelectionTest(unittest.TestCase):
         self.assertEqual(info["release"], "1")
         self.assertEqual(info["commit"], self.git("rev-parse", "HEAD").strip())
         self.assertEqual(info["tree"], self.git("rev-parse", "HEAD^{tree}").strip())
-        self.assertEqual(info["debver"], "3.3.0-1")
+        self.assertEqual(info["debver"], "1.0.0-1")
         self.assertNotIn("WARNING", r.stderr)
 
     def test_the_staged_source_is_exactly_the_commit(self):
@@ -257,7 +257,7 @@ class DebSourceSelectionTest(unittest.TestCase):
         self.assertIn("jellyfin_mpv_shim/player.py", r.stderr)
         info = self.stage_info()
         self.assertEqual(info["release"], "0")
-        self.assertEqual(info["debver"], "3.3.0-1~dirty")
+        self.assertEqual(info["debver"], "1.0.0-1~dirty")
         self.assertEqual(self.staged("jellyfin_mpv_shim/player.py"), "COMMITTED = False  # local edit\n")
         self.assertEqual(self.staged("jellyfin_mpv_shim/artdiag.py"), "INSTRUMENTATION = True\n")
 
@@ -266,7 +266,7 @@ class DebSourceSelectionTest(unittest.TestCase):
         r = self.run_build(DEB_ALLOW_DIRTY="1")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.stage_info()["release"], "1")
-        self.assertEqual(self.stage_info()["debver"], "3.3.0-1")
+        self.assertEqual(self.stage_info()["debver"], "1.0.0-1")
 
     def test_the_override_is_refused_in_ci(self):
         self.write("jellyfin_mpv_shim/player.py", "edited\n")
@@ -288,11 +288,11 @@ class DebSourceSelectionTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("dpkg"), "dpkg is not installed (Debian tooling)")
     def test_a_dirty_build_sorts_below_the_release(self):
         """So installing the release over a developer build upgrades it, never the reverse."""
-        r = subprocess.run(["dpkg", "--compare-versions", "3.3.0-1~dirty", "lt", "3.3.0-1"], timeout=30)
+        r = subprocess.run(["dpkg", "--compare-versions", "1.0.0-1~dirty", "lt", "1.0.0-1"], timeout=30)
         self.assertEqual(r.returncode, 0)
 
     def test_a_prerelease_gets_the_tilde_version_and_sorts_below_its_release(self):
-        for version, debver in (("3.4.0rc1", "3.4.0~rc1-1"), ("3.4.0pre2", "3.4.0~pre2-1"), ("3.4.0", "3.4.0-1")):
+        for version, debver in (("1.1.0rc1", "1.1.0~rc1-1"), ("1.1.0pre2", "1.1.0~pre2-1"), ("1.1.0", "1.1.0-1")):
             with self.subTest(version=version):
                 self.write("jellyfin_mpv_shim/constants.py", 'CLIENT_VERSION = "%s"\n' % version)
                 self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-am", version)
@@ -302,7 +302,7 @@ class DebSourceSelectionTest(unittest.TestCase):
                 self.assertEqual(self.stage_info()["debver"], debver)
 
     def test_a_version_the_helper_refuses_stops_the_build(self):
-        self.write("jellyfin_mpv_shim/constants.py", 'CLIENT_VERSION = "3.4.0-rc.1"\n')
+        self.write("jellyfin_mpv_shim/constants.py", 'CLIENT_VERSION = "1.1.0-rc.1"\n')
         self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-am", "semver")
         r = self.run_build()
         self.assertNotEqual(r.returncode, 0)
@@ -313,12 +313,12 @@ class DebSourceSelectionTest(unittest.TestCase):
         """The release-artifact step looks for the release name only, so a developer package left in publish/
         cannot be uploaded in its place."""
         shutil.copy(os.path.join(ROOT, "artifacts.sh"), self.repo)
-        for name in ("jellyhome-player_3.3.0-1~dirty_amd64.deb", "jellyhome-player_3.3.0-1~dirty_amd64.deb.sha256"):
+        for name in ("jellyhome-player_1.0.0-1~dirty_amd64.deb", "jellyhome-player_1.0.0-1~dirty_amd64.deb.sha256"):
             self.write("publish/Linux/" + name)
         r = subprocess.run(["bash", "artifacts.sh", "deb", "amd64"], cwd=self.repo, capture_output=True,
                            text=True, timeout=60, env=_env())
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("jellyhome-player_3.3.0-1_amd64.deb was not built", r.stderr)
+        self.assertIn("jellyhome-player_1.0.0-1_amd64.deb was not built", r.stderr)
 
 
 class DebSourceSelectionStaticTest(unittest.TestCase):

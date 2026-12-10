@@ -23,7 +23,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 class ArtifactsScriptTest(unittest.TestCase):
-    version = "3.3.0"
+    version = "1.0.0"
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="jh-artifacts-")
@@ -69,7 +69,7 @@ class ArtifactsScriptTest(unittest.TestCase):
     def test_deb_missing_fails_and_names_the_file(self):
         r = self.run_script("deb", "amd64")
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("jellyhome-player_3.3.0-1_amd64.deb", r.stderr)
+        self.assertIn("jellyhome-player_1.0.0-1_amd64.deb", r.stderr)
 
     def test_deb_without_its_checksum_fails(self):
         name = self.deb()
@@ -79,29 +79,29 @@ class ArtifactsScriptTest(unittest.TestCase):
         self.assertIn(".sha256", r.stderr)
 
     def test_deb_of_another_version_is_not_accepted(self):
-        self.deb("3.2.0")
+        self.deb("0.9.0")
         r = self.run_script("deb", "amd64")
         self.assertNotEqual(r.returncode, 0)
 
     def test_deb_prerelease_uses_the_debian_tilde_name(self):
-        self.write("jellyfin_mpv_shim/constants.py", 'CLIENT_VERSION = "3.3.0rc1"\n')
+        self.write("jellyfin_mpv_shim/constants.py", 'CLIENT_VERSION = "1.0.0rc1"\n')
         self.assertNotEqual(self.run_script("deb", "amd64").returncode, 0)
         # The name without the tilde (what the old "pre" -> "~pre" rule expected for rc1) is not accepted.
-        self.write("publish/Linux/jellyhome-player_3.3.0rc1-1_amd64.deb")
-        self.write("publish/Linux/jellyhome-player_3.3.0rc1-1_amd64.deb.sha256")
+        self.write("publish/Linux/jellyhome-player_1.0.0rc1-1_amd64.deb")
+        self.write("publish/Linux/jellyhome-player_1.0.0rc1-1_amd64.deb.sha256")
         self.assertNotEqual(self.run_script("deb", "amd64").returncode, 0)
-        self.write("publish/Linux/jellyhome-player_3.3.0~rc1-1_amd64.deb")
-        self.write("publish/Linux/jellyhome-player_3.3.0~rc1-1_amd64.deb.sha256")
+        self.write("publish/Linux/jellyhome-player_1.0.0~rc1-1_amd64.deb")
+        self.write("publish/Linux/jellyhome-player_1.0.0~rc1-1_amd64.deb.sha256")
         self.assertEqual(self.run_script("deb", "amd64").returncode, 0)
-        self.write("jellyfin_mpv_shim/constants.py", 'CLIENT_VERSION = "3.3.0pre1"\n')
-        self.write("publish/Linux/jellyhome-player_3.3.0~pre1-1_amd64.deb")
-        self.write("publish/Linux/jellyhome-player_3.3.0~pre1-1_amd64.deb.sha256")
+        self.write("jellyfin_mpv_shim/constants.py", 'CLIENT_VERSION = "1.0.0pre1"\n')
+        self.write("publish/Linux/jellyhome-player_1.0.0~pre1-1_amd64.deb")
+        self.write("publish/Linux/jellyhome-player_1.0.0~pre1-1_amd64.deb.sha256")
         self.assertEqual(self.run_script("deb", "amd64").returncode, 0)
 
     def test_deb_version_the_helper_refuses_fails(self):
-        self.write("jellyfin_mpv_shim/constants.py", 'CLIENT_VERSION = "3.3.0-rc.1"\n')
-        self.write("publish/Linux/jellyhome-player_3.3.0-rc.1-1_amd64.deb")
-        self.write("publish/Linux/jellyhome-player_3.3.0-rc.1-1_amd64.deb.sha256")
+        self.write("jellyfin_mpv_shim/constants.py", 'CLIENT_VERSION = "1.0.0-rc.1"\n')
+        self.write("publish/Linux/jellyhome-player_1.0.0-rc.1-1_amd64.deb")
+        self.write("publish/Linux/jellyhome-player_1.0.0-rc.1-1_amd64.deb.sha256")
         r = self.run_script("deb", "amd64")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("version_forms.py: error", r.stderr)
@@ -132,7 +132,7 @@ class ArtifactsScriptTest(unittest.TestCase):
             self.write("dist/jellyhome-player_version_installer.exe", kind)
             r = self.run_script(kind)
             self.assertEqual(r.returncode, 0, r.stderr)
-            out = "publish/Installer/jellyhome-player_3.3.0%s_installer.exe" % suffix
+            out = "publish/Installer/jellyhome-player_1.0.0%s_installer.exe" % suffix
             with open(os.path.join(self.tmp, out), encoding="utf-8") as fh:
                 self.assertEqual(fh.read(), kind)
 
@@ -143,7 +143,7 @@ class ArtifactsScriptTest(unittest.TestCase):
         self.write("dist/jellyhome-player_version.dmg", "dmg")
         r = self.run_script("macos", "arm64")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertTrue(self.exists("publish/macOS/jellyhome-player_3.3.0_macOS_arm64.dmg"))
+        self.assertTrue(self.exists("publish/macOS/jellyhome-player_1.0.0_macOS_arm64.dmg"))
 
     def test_missing_macos_dmg_fails(self):
         self.assertNotEqual(self.run_script("macos", "arm64").returncode, 0)
@@ -163,7 +163,7 @@ class ArtifactsScriptTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         with open(log, encoding="utf-8") as fh:
             args = fh.read()
-        self.assertIn("build-bundle repo publish/Flatpak/jellyhome-player_v3.3.0_amd64.flatpak", args)
+        self.assertIn("build-bundle repo publish/Flatpak/jellyhome-player_v1.0.0_amd64.flatpak", args)
 
 
 if __name__ == "__main__":

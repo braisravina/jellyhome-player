@@ -29,7 +29,7 @@ no Python installation or `pip` from you: apt pulls in `python3` (3.13), `libmpv
 
 ```sh
 linux/build-deb.sh                      # -> publish/Linux/jellyhome-player_<version>-1_amd64.deb (+ .sha256, manifest)
-sudo apt install ./publish/Linux/jellyhome-player_3.3.0-1_amd64.deb     # apt resolves the dependencies
+sudo apt install ./publish/Linux/jellyhome-player_1.0.0~rc1-1_amd64.deb     # apt resolves the dependencies
 # open "JellyHome Player" from the application menu, or run: jellyhome-player
 sudo apt remove jellyhome-player        # removes the program, menu entry and icons; your settings stay
 ```
@@ -51,6 +51,31 @@ sudo apt remove jellyhome-player        # removes the program, menu entry and ic
 * **Other Debian-family releases** (Ubuntu, Debian 12) carry a different Python and are **not** supported by this
   package: its dependency is `python3 (>= 3.13), (<< 3.14)` because the bundled Pillow and charset-normalizer are
   CPython 3.13 wheels. Use the Flatpak below.
+
+#### Moving a 3.3.0 test install to 1.0.0~rc1 (once)
+
+JellyHome Player's version numbers restarted at 1.0.0, independent of upstream Jellyfin MPV Shim. Builds made
+before that carried upstream's number, `3.3.0-1`, and Debian orders `1.0.0~rc1-1` **below** it, so apt treats the move
+as a downgrade and needs to be told it is intended. This happens once per machine that has a 3.3.0 package; those
+packages were never distributed, so there is no Debian epoch.
+
+```sh
+dpkg-query -W jellyhome-player          # shows 3.3.0-1 on a machine that needs this
+# quit JellyHome Player first (tray menu > Quit, or close its window)
+sudo apt install --allow-downgrades ./publish/Linux/jellyhome-player_1.0.0~rc1-1_amd64.deb
+dpkg-query -W jellyhome-player          # 1.0.0~rc1-1
+jellyhome-player --version              # JellyHome Player 1.0.0rc1
+```
+
+* **Your settings are kept.** The package never touches `~/.config/jellyhome-player` or `~/.cache/jellyhome-player`:
+  saved servers and logins, the device id your server knows this machine by, `mpv.conf`, `input.conf` and every
+  preference stay as they are. The settings format has its own revision number, unrelated to the app's version, so
+  nothing is migrated or reset by the change of number.
+* **After this, upgrades are ordinary.** `1.0.0~rc2-1` and `1.0.0-1` sort above `1.0.0~rc1-1`, so a plain
+  `sudo apt install ./<package>.deb` upgrades without the flag.
+* **Going back** to a 3.3.0 package is a plain `apt install` (it sorts higher), and makes the next 1.0.0 package
+  a downgrade again, needing the same flag.
+* `apt remove` followed by `apt install` of the new package does the same and also keeps your settings.
 
 **Flatpak** (the route for other distributions): the manifest `flatpak/io.github.braisravina.JellyHomePlayer.json` is
 complete and is built by CI for amd64 and arm64, but it has **not been built or run on the machine this packaging was
@@ -90,7 +115,7 @@ external backend). Pillow is pinned to 12.3.0, the version this was tested with;
 release (13.0.0 when this was written), which was not tested.
 
     python3 -m venv test-venv
-    test-venv/bin/pip install "pillow==12.3.0" dist/jellyhome_player-3.3.0-py3-none-any.whl
+    test-venv/bin/pip install "pillow==12.3.0" dist/jellyhome_player-1.0.0rc1-py3-none-any.whl
     state=$PWD/test-state
     export XDG_CONFIG_HOME=$state/config XDG_DATA_HOME=$state/data XDG_CACHE_HOME=$state/cache
     test-venv/bin/jellyhome-player            # opens one window

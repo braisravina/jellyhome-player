@@ -7,7 +7,8 @@ below), never from uncommitted files. It installs nothing on the build machine: 
 ```sh
 linux/build-deb.sh                       # needs git, dpkg-deb, python3 3.13 with pip + setuptools>=77, network
 sha256sum -c publish/Linux/jellyhome-player_*_amd64.deb.sha256
-sudo apt install ./publish/Linux/jellyhome-player_3.3.0-1_amd64.deb     # apt resolves the dependencies
+sudo apt install ./publish/Linux/jellyhome-player_1.0.0~rc1-1_amd64.deb     # apt resolves the dependencies
+# replacing a 3.3.0-1 test package: add --allow-downgrades, once (docs/installation.md)
 ```
 
 ## Files here

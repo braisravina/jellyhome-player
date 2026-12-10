@@ -276,7 +276,11 @@ which *is* a manifest change and is not done here.
 ## 4. Version spelling
 
 `jellyfin_mpv_shim/constants.py:CLIENT_VERSION` is the single source of truth.
-`pyproject.toml` reads it via `tool.setuptools.dynamic`; every other build asks
+**JellyHome Player numbers its own releases from 1.0.0** (the first release candidate is
+`1.0.0rc1`); the 3.x numbers earlier builds carried were upstream Jellyfin MPV Shim's,
+and its release history is not listed as JellyHome's. Moving a `3.3.0-1` test package
+to the new numbering is a one-time Debian downgrade, documented in
+`docs/installation.md`; there is no epoch. `pyproject.toml` reads it via `tool.setuptools.dynamic`; every other build asks
 `tools/version_forms.py` for its own spelling of it, so no build file holds a copy. Only
 the Flatpak appdata is kept by hand, because it is a changelog — see the checklist in
 `STARTHERE.md`.
@@ -286,19 +290,19 @@ at most 999). The helper refuses anything else, including SemVer's `1.0.0-rc.1`,
 `gen_pkg.sh`, `linux/build-deb.sh`, `macos/build.sh` and the Windows scripts all stop on
 that refusal before building.
 
-| Where | Form | `3.3.0` | `3.3.0rc1` |
+| Where | Form | `1.0.0rc1` (now) | `1.0.0` |
 |---|---|---|---|
-| App, `--version`, User-Agent, server header, artifact names, Inno `AppVersion` | `app` | `3.3.0` | `3.3.0rc1` |
-| Wheel / sdist (setuptools normalizes) | — | `3.3.0` | `3.3.0rc1` (`pre` becomes `rc`) |
-| Debian `Version:` (the build adds `-1`, or `-1~dirty`) | `deb` | `3.3.0` | `3.3.0~rc1` |
-| Windows installer file and product version | `windows` | `3.3.0.999` | `3.3.0.1` |
-| macOS `CFBundleShortVersionString` | `mac-short` | `3.3.0` | `3.3.0` |
-| macOS `CFBundleVersion` | `mac-bundle` | `3003000999` | `3003000001` |
+| App, `--version`, User-Agent, server header, artifact names, Inno `AppVersion` | `app` | `1.0.0rc1` | `1.0.0` |
+| Wheel / sdist (setuptools normalizes) | — | `1.0.0rc1` (`pre` would become `rc`) | `1.0.0` |
+| Debian `Version:` (the build adds `-1`, or `-1~dirty`) | `deb` | `1.0.0~rc1` | `1.0.0` |
+| Windows installer file and product version | `windows` | `1.0.0.1` | `1.0.0.999` |
+| macOS `CFBundleShortVersionString` | `mac-short` | `1.0.0` | `1.0.0` |
+| macOS `CFBundleVersion` | `mac-bundle` | `1000000001` | `1000000999` |
 
 Why the numeric forms look like that: each platform must keep a pre-release *below* its
 own release, and none of them can say "rc".
 
-- **Debian** sorts `3.3.0rc1` *above* `3.3.0`; only the tilde makes it sort below. The
+- **Debian** sorts `1.0.0rc1` *above* `1.0.0`; only the tilde makes it sort below. The
   old rule turned `pre` into `~pre` and left `rc` alone, so an `rc` package would have
   outranked its own release.
 - **Windows** version resources are four 16-bit numbers. The fourth is the build's
@@ -322,9 +326,11 @@ python -I tools\version_forms.py --write-iss build\version.iss
 
 ### Pre-releases skip the appdata
 
-A pre-release (`3.0.0pre10`, `3.4.0rc1`) is **not published to Flathub**, and the
+A pre-release (`3.0.0pre10`, `1.0.0rc1`) is **not published to Flathub**, and the
 appdata is Flathub's changelog — so it is *expected* to sit at the last stable version,
-and `gen_pkg.sh` exempts it from the match check for those.
+and `gen_pkg.sh` exempts it from the match check for those. Until JellyHome's first
+stable release there is no such version, so the list is empty (`<releases/>`); `1.0.0`
+adds the first entry.
 
 It warns the other way instead: an appdata entry that names the current pre-release
 would ship to Flathub with the next stable build.

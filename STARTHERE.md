@@ -120,7 +120,9 @@ places:
   → a new first `<release version="...">`, for a stable release only
 
 A pre-release skips the appdata (it is Flathub's changelog and pre-releases are not
-published there). The per-platform forms and their traps: `docs/packaging.md` §4.
+published there); the list stays empty until `1.0.0`. JellyHome's numbering started at
+`1.0.0rc1` and is independent of upstream's 3.x line. The per-platform forms and their
+traps, and the one-time Debian move off `3.3.0-1`: `docs/packaging.md` §4.
 
 ## Architecture
 

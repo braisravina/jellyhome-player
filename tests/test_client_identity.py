@@ -130,10 +130,11 @@ class UserAgentFormatTest(unittest.TestCase):
         for old in ("Jellyfin-MPV-Shim", "MPV-Shim", "Shim"):
             self.assertNotIn(old, constants.USER_AGENT)
 
-    def test_the_version_is_not_bumped_in_this_change(self):
-        # The version scheme is decided separately; this change renames only.
-        self.assertEqual(constants.CLIENT_VERSION, "3.3.0")
-        self.assertEqual(constants.USER_AGENT, "JellyHome-Player/3.3.0")
+    def test_the_version_is_jellyhomes_own_release_candidate(self):
+        # JellyHome's own numbering, independent of upstream's 3.x line. Pinned so that a
+        # change to it is a decision made here, not a side effect.
+        self.assertEqual(constants.CLIENT_VERSION, "1.0.0rc1")
+        self.assertEqual(constants.USER_AGENT, "JellyHome-Player/1.0.0rc1")
 
 
 class OneVersionTest(unittest.TestCase):
@@ -167,7 +168,7 @@ class OneVersionTest(unittest.TestCase):
         with mock.patch("sys.stdout") as out, self.assertRaises(SystemExit):
             parser.parse_args(["--version"])
         printed = "".join(c.args[0] for c in out.write.call_args_list)
-        self.assertIn(constants.CLIENT_VERSION, printed)
+        self.assertEqual(printed, "JellyHome Player %s\n" % constants.CLIENT_VERSION)
 
 
 class JellyfinApiRequestTest(_NoNetwork):
@@ -180,8 +181,8 @@ class JellyfinApiRequestTest(_NoNetwork):
         sent = rec.sent[0]
         self.assertTrue(sent.url.startswith(SERVER + "/"), sent.url)
         h = sent.headers
-        self.assertEqual(h["User-Agent"], "JellyHome-Player/3.3.0")
-        self.assertEqual(h["X-Application"], "JellyHome Player/3.3.0")
+        self.assertEqual(h["User-Agent"], "JellyHome-Player/1.0.0rc1")
+        self.assertEqual(h["X-Application"], "JellyHome Player/1.0.0rc1")
         auth = h["Authorization"]
         self.assertTrue(auth.startswith("MediaBrowser "), auth)
         self.assertIn('Client="JellyHome Player"', auth)
@@ -252,16 +253,16 @@ class ArtworkRequestTest(unittest.TestCase):
 
     def test_artwork_carries_the_new_agent(self):
         headers = self._store()._headers_for(SERVER + "/Items/1/Images/Primary")
-        self.assertEqual(headers, {"User-Agent": "JellyHome-Player/3.3.0"})
+        self.assertEqual(headers, {"User-Agent": "JellyHome-Player/1.0.0rc1"})
 
     def test_the_token_still_goes_only_to_its_own_origin(self):
         header = 'MediaBrowser Token="%s"' % TOKEN
         store = self._store({("https", "jf.example", None): header})
         own = store._headers_for(SERVER + "/Items/1/Images/Primary")
         self.assertEqual(own["Authorization"], header)
-        self.assertEqual(own["User-Agent"], "JellyHome-Player/3.3.0")
+        self.assertEqual(own["User-Agent"], "JellyHome-Player/1.0.0rc1")
         other = store._headers_for("https://cdn.example/poster.jpg")
-        self.assertEqual(other, {"User-Agent": "JellyHome-Player/3.3.0"})
+        self.assertEqual(other, {"User-Agent": "JellyHome-Player/1.0.0rc1"})
 
 
 class EverySetterUsesTheConstantTest(unittest.TestCase):
@@ -302,8 +303,8 @@ class TokenRedactionTest(_NoNetwork):
         text = out if isinstance(out, str) else str(out)
         self.assertNotIn(TOKEN, text)
         self.assertIn('Token="REDACTED"', text)
-        self.assertIn("JellyHome-Player/3.3.0", text)
-        self.assertIn("JellyHome Player/3.3.0", text)
+        self.assertIn("JellyHome-Player/1.0.0rc1", text)
+        self.assertIn("JellyHome Player/1.0.0rc1", text)
 
     def test_the_agent_text_is_not_mangled_by_redaction(self):
         self.assertEqual(log_utils.sanitize(constants.USER_AGENT),

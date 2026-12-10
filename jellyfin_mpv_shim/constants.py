@@ -39,7 +39,7 @@ def prefilled_server_address(url=None):
 # how a Linux desktop finds the window's icon — see player.py's x11_name /
 # wayland_app_id. Changing one without the others loses the icon silently.
 DESKTOP_ID = "io.github.braisravina.JellyHomePlayer"
-CLIENT_VERSION = "3.3.0"
+CLIENT_VERSION = "1.0.0rc1"
 
 #: The uuid the downloads browser uses where a live source would name a
 #: server. It is not a server: nothing connects to it, no credential carries

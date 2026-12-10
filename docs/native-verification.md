@@ -36,8 +36,9 @@ package minimizing the player window quits the player. That is a known limit of 
 
 ```sh
 linux/build-deb.sh                       # or use the one already built: publish/Linux/
-sha256sum -c publish/Linux/jellyhome-player_3.3.0-1_amd64.deb.sha256
-sudo apt install ./publish/Linux/jellyhome-player_3.3.0-1_amd64.deb
+sha256sum -c publish/Linux/jellyhome-player_1.0.0~rc1-1_amd64.deb.sha256
+sudo apt install ./publish/Linux/jellyhome-player_1.0.0~rc1-1_amd64.deb
+# a machine with a 3.3.0-1 test package needs --allow-downgrades once: docs/installation.md
 ```
 
 1. The application menu has **JellyHome Player** with the Jellyfin icon (log out/in if the menu does not refresh).
