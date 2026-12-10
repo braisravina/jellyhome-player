@@ -5,9 +5,11 @@ the upstream app. Nothing is imported implicitly. Running
 ``jellyhome-player import-upstream`` copies, from the upstream directory:
 
 * ``conf.json`` -- preferences only. Never copied: ``client_uuid`` (this
-  install's device identity) and anything privacy-related is reset to the
-  fork's defaults (automatic update checks and Discord Rich Presence are
-  switched off).
+  install's device identity) and ``update_skip_version`` (a version of the
+  *upstream* app the user declined, which means nothing here and could hide
+  a JellyHome release that happens to share the number). Anything
+  privacy-related is reset to the fork's defaults (automatic update checks
+  and Discord Rich Presence are switched off).
 * ``mpv.conf`` and ``input.conf`` -- your MPV options and key bindings.
 
 **Not** copied, on purpose: ``users.json`` / ``cred.json`` (saved servers and
@@ -28,7 +30,7 @@ from .constants import APP_NAME, UPSTREAM_APP_NAME
 log = logging.getLogger("upstream_import")
 
 #: conf.json keys that are dropped from the import.
-DROP_KEYS = ("client_uuid",)
+DROP_KEYS = ("client_uuid", "update_skip_version")
 #: conf.json keys forced to the fork's privacy-preserving value.
 FORCE_KEYS = {"check_updates": False, "discord_presence": False}
 COPY_VERBATIM = ("mpv.conf", "input.conf")
@@ -71,8 +73,8 @@ def run(src=None, dst=None):
                     json.dump(data, fh, indent=4, sort_keys=True)
                 _private(conf_dst)
                 out.append("Imported settings from conf.json (device "
-                           "identity dropped; update checks and Discord "
-                           "presence left off).")
+                           "identity and skipped update dropped; update "
+                           "checks and Discord presence left off).")
     for name in COPY_VERBATIM:
         a, b = os.path.join(src, name), os.path.join(dst, name)
         if os.path.isfile(a) and not os.path.exists(b):

@@ -427,6 +427,9 @@ class GeneralTabMixin:
                                   "releases page on GitHub.") % version)
             elif status == "current":
                 self.set_status(_("You are up to date."))
+            elif status == "none":
+                self.set_status(_("No stable release of JellyHome Player "
+                                  "has been published yet."))
             elif status == "unconfigured":
                 self.set_status(_("This build has no release page set up, "
                                   "so it cannot check for updates."))

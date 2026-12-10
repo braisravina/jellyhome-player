@@ -10,7 +10,7 @@ features you switch on (Discord, update checks) talk to the services they name.
 |---|---|---|---|---|
 | 1 | **Your Jellyfin server(s)** (address you typed) | Sign-in, Quick Connect, browsing, playback, websocket for casting, health checks, downloads | Your credentials/token as Jellyfin requires, device name and a per-install device id, playback progress, API queries | Remove the server; "Work offline" |
 | 2 | Artwork / subtitle / trickplay URLs returned by your server | Showing tiles, playback | A plain GET; the access token is added only to URLs on the **same origin** as your server (`utils.same_origin`, `docs/auth-headers.md`) | Same as above |
-| 3 | `github.com/braisravina/jellyhome-player/releases/latest` | **Only** (a) when you press **Check for Updates Now**, or (b) once a day *after you opt in* to "Check for Updates Automatically" | A plain HTTPS GET with no custom headers, params, cookies or body (no account, server address, device id or viewing history); the HTTP library still adds its own default headers, including a `python-requests` User-Agent. Redirects are not followed blindly: only the same GitHub owner is accepted, at most 4 hops / 15 s | Off by default; nothing is requested while off, at startup, during playback or in settings. If `constants.RELEASE_REPO` is empty the button explains and no request is made |
+| 3 | `github.com/braisravina/jellyhome-player/releases/latest` | **Only** (a) when you press **Check for Updates Now**, or (b) once a day *after you opt in* to "Check for Updates Automatically" | A plain HTTPS GET with no custom headers, params, cookies or body (no account, server address, device id or viewing history); the HTTP library still adds its own default headers, including a `python-requests` User-Agent. Redirects are not followed blindly: only the same GitHub owner is accepted, at most 4 hops / 15 s. A repository with no stable release answers with its releases page, which is recognised ("no stable release has been published yet") and not requested | Off by default; nothing is requested while off, at startup, during playback or in settings. If `constants.RELEASE_REPO` is empty the button explains and no request is made |
 | 4 | Discord (local IPC to your Discord app, not a network call from us) | Only if `discord_presence` is on **and** `pypresence` is installed | Title/progress of what you play, shown by Discord on your profile | Off by default; the setting's note says what is shared |
 | 5 | Local SVP API (`svp_url`, default `http://127.0.0.1:9901/`) | Only if you use the SVP menu | Local requests | Config |
 | 6 | Anything you add yourself (`mpv.conf` options, user mpv scripts, shell-command hooks) | Your choice | Whatever you configure | Yours |
@@ -78,7 +78,7 @@ counts as Local for bandwidth but is not trusted for direct paths. `/System/Endp
   before sharing it anyway.
 * The device id (`client_uuid`) is created per config directory. JellyHome and upstream therefore appear as
   different devices to your server. `jellyhome-player import-upstream` copies preferences only; it drops the
-  device id and does **not** copy logins.
+  device id and upstream's skipped update version, leaves update checks off, and does **not** copy logins.
 * Certificate verification is on unless you set `ignore_ssl_cert`. A server typed without a scheme now defaults to
   `https://` unless it looks like a home-network address (private IP, `localhost`, dotless or `.local`/`.lan`
   names), so a public domain is never silently contacted over plain HTTP.

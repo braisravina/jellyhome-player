@@ -167,7 +167,7 @@ class OSDMenu(object):
                 self.menu_list.insert(
                     0,
                     (
-                        _("MPV Shim v{0} Release Info/Download").format(
+                        _("JellyHome Player {0} Release Info/Download").format(
                             self.playerManager.update_check.new_version
                         ),
                         self.playerManager.update_check.open,

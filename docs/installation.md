@@ -117,7 +117,7 @@ signature, not notarized: `docs/native-verification.md` lists what notarization 
 
 Both apps can run at once; they share nothing. To copy preferences from an existing upstream install:
 `jellyhome-player import-upstream` (copies `conf.json` preferences, `mpv.conf`, `input.conf`; never logins,
-tokens, device id or downloads; never overwrites). Then sign in (Quick Connect is offered when your server
+tokens, device id, upstream's skipped update version or downloads; never overwrites). Then sign in (Quick Connect is offered when your server
 has it enabled).
 
 ## Deployment-specific server address

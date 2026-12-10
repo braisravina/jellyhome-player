@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: jellyfin-mpv-shim\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-07 17:47+0100\n"
+"POT-Creation-Date: 2026-12-10 17:46+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -399,11 +399,11 @@ msgid "SyncPlay"
 msgstr ""
 
 #. Entry on the in-player menu, shown when a newer release exists. {0} is
-#. the version number. "MPV Shim" is this application's short name; leave
+#. the version number. "JellyHome Player" is this application's name; leave
 #. it as-is.
 #: jellyfin_mpv_shim/menu.py
 #, python-brace-format
-msgid "MPV Shim v{0} Release Info/Download"
+msgid "JellyHome Player {0} Release Info/Download"
 msgstr ""
 
 #. Opens the video profile chooser. A video profile is a saved set of MPV
@@ -6497,6 +6497,13 @@ msgstr ""
 msgid "You are up to date."
 msgstr ""
 
+#. Status message after "Check for Updates Now" when the release page was
+#. reached but has no release yet, so there is nothing to compare with. Not
+#. an error. "JellyHome Player" is this application's name; leave it as-is.
+#: jellyfin_mpv_shim/mpvtk_browser/settings/general.py
+msgid "No stable release of JellyHome Player has been published yet."
+msgstr ""
+
 #. Status message after "Check for Updates Now" in a build made without an
 #. address to check, such as a self-built copy.
 #: jellyfin_mpv_shim/mpvtk_browser/settings/general.py
@@ -7536,22 +7543,23 @@ msgid "Quit"
 msgstr ""
 
 #. Notice drawn over the video when a newer release exists. {0} is the
-#. version number, "c" a keyboard key, and "MPV Shim" this application's
-#. short name. Keep the line break.
+#. version number, "c" a keyboard key, and "JellyHome Player" this
+#. application's name; leave it as-is. Keep the line break.
 #: jellyfin_mpv_shim/update_check.py
 #, python-brace-format
 msgid ""
-"MPV Shim v{0} Update Available\n"
+"JellyHome Player {0} Update Available\n"
 "Open menu (press c) for details."
 msgstr ""
 
 #. Notice drawn over the video inside a Flatpak when a newer release
-#. exists. {0} is the version number and the quoted text a shell command.
-#. Keep the line break.
+#. exists. {0} is the version number, the quoted text a shell command, and
+#. "JellyHome Player" this application's name; leave it as-is. Keep the
+#. line break.
 #: jellyfin_mpv_shim/update_check.py
 #, python-brace-format
 msgid ""
-"MPV Shim v{0} Update Available\n"
+"JellyHome Player {0} Update Available\n"
 "Run \"flatpak update\" to install it."
 msgstr ""
 

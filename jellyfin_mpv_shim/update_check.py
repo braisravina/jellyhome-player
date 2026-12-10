@@ -77,17 +77,29 @@ CHAIN_BUDGET = 15.0
 #: **every** unparseable tag sorts as newer -- so a release named ``stable``,
 #: or a redirect to a bare ``/releases/tag/``, announced a permanent update to
 #: a version with no number in it. ``has_notified`` latches and ``new_version``
-#: is never cleared, so "MPV Shim vtag Update Available" would have been the
-#: rest of that session.
+#: is never cleared, so "JellyHome Player tag Update Available" would have been
+#: the rest of that session.
 _VERSION_TAG = re.compile(r"^v?\d")
 
-#: ``/<owner>/<repo>/releases/<rest>``. The owner and repository are held to
-#: the character set GitHub allows in a name, so the base this rebuilds is a
-#: URL we composed out of known-shaped parts rather than a server's string
-#: with our scheme in front of it.
+#: ``/<owner>/<repo>/releases/<rest>``, or the bare ``/<owner>/<repo>/releases``
+#: index (``rest`` is then empty). The owner and repository are held to the
+#: character set GitHub allows in a name, so the base this rebuilds is a URL we
+#: composed out of known-shaped parts rather than a server's string with our
+#: scheme in front of it.
 _RELEASE_PATH = re.compile(
     r"^/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)/([A-Za-z0-9._-]+)"
-    r"/releases/(.*)$")
+    r"/releases(?:/(.*))?$")
+
+#: What `_resolve_latest` answers for a repository with no stable release.
+#:
+#: GitHub answers ``/releases/latest`` there with a redirect to the releases
+#: index (``.../releases``, no trailing slash) rather than to a tag -- checked
+#: against this repository on 2026-12-08, before its first release. That used
+#: to fall through to "Refusing to follow release redirect", which reported a
+#: perfectly ordinary state as an error. Only the index of a repository under
+#: an allowed owner counts, and only as the answer to a ``latest`` request: it
+#: is recognised, never followed, so no request goes to it.
+NO_RELEASE = "no-release"
 
 
 def parse_release_url(url: str):
@@ -113,6 +125,7 @@ def parse_release_url(url: str):
     if match is None:
         return None
     owner, repo, rest = match.groups()
+    rest = rest or ""
     if owner.lower() not in ALLOWED_OWNERS:
         return None
     # The charset allows a name of nothing but dots, which no repository has
@@ -135,14 +148,18 @@ class UpdateChecker:
         #: The newest release version the last lookup actually read, or None
         #: if it never got an answer (distinguishes "current" from "failed").
         self._last_seen = None
+        #: The last lookup reached the repository and it has no stable release.
+        self._no_release = False
 
     def _resolve_latest(self, base: str):
         """``(version, base)`` for the newest release under ``base``.
 
         ``base`` comes back because it may not be the one that went in: GitHub
         redirects the old URL of a moved repository, and the answer is only
-        meaningful together with the place it came from. ``None`` if the chain
-        does not end at a tag under an owner we trust (see ``ALLOWED_OWNERS``).
+        meaningful together with the place it came from. ``version`` is
+        `NO_RELEASE` when the repository answers with its releases index, i.e.
+        has published no stable release. ``None`` if the chain does not end at
+        a tag or that index under an owner we trust (see ``ALLOWED_OWNERS``).
         """
         url = base + "latest"
         seen = {url}
@@ -188,6 +205,9 @@ class UpdateChecker:
                     log.warning("Release tag is not a version: %r", tag)
                     return None
                 return (tag[1:] if tag[:1] in ("v", "V") else tag), base
+            if rest == "":
+                # The releases index: nothing stable has been published yet.
+                return NO_RELEASE, base
             if rest != "latest":
                 log.warning("Release redirect went somewhere unexpected: %s",
                             location)
@@ -203,12 +223,21 @@ class UpdateChecker:
     def _check_updates(self):
         log.info("Checking for updates...")
         self._last_seen = None
+        self._no_release = False
         for base in release_urls:
             try:
                 found = self._resolve_latest(base)
                 if found is None:
                     continue
                 version, base = found
+                if version == NO_RELEASE:
+                    # An answer, not a failure: there is nothing to compare
+                    # with, so nothing is newer. The home is adopted as for a
+                    # version, in case the answer came from a moved repository.
+                    self._no_release = True
+                    self.release_url = base
+                    log.info("No stable release has been published yet.")
+                    continue
                 self._last_seen = version
                 # Adopt the resolved home whatever the answer was: if the
                 # repository has moved, the menu item and the notice should
@@ -232,7 +261,9 @@ class UpdateChecker:
         """The user-invoked check. Returns ``(status, version)``.
 
         ``status`` is one of ``"unconfigured"`` (no release repository is set,
-        so **no request is made**), ``"newer"``, ``"current"`` or ``"error"``.
+        so **no request is made**), ``"newer"``, ``"current"``, ``"none"``
+        (the repository answered and has no stable release yet) or
+        ``"error"``.
         Unlike ``check`` it ignores ``settings.check_updates`` -- the click is
         the consent -- and the once-a-day throttle and the skipped version,
         since someone pressing the button wants the answer. It never opens the
@@ -249,9 +280,13 @@ class UpdateChecker:
         if found:
             return ("newer", self.new_version)
         # _check_updates logs and swallows per-URL failures; "no version found"
-        # and "up to date" are told apart by whether it recorded a release.
-        return ("current", None) if self._last_seen is not None else (
-            "error", None)
+        # and "up to date" are told apart by whether it recorded a release, and
+        # both from "nothing published" by whether the index answered.
+        if self._last_seen is not None:
+            return ("current", None)
+        if self._no_release:
+            return ("none", None)
+        return ("error", None)
 
     def check(self):
         """The automatic check. Does nothing, and requests nothing, unless
@@ -302,9 +337,11 @@ class UpdateChecker:
             except Exception:
                 log.error("Could not send update notice to the UI.", exc_info=True)
         text = _(
-            "MPV Shim v{0} Update Available\nOpen menu (press c) for details."
+            "JellyHome Player {0} Update Available\n"
+            "Open menu (press c) for details."
         ) if not managed else _(
-            "MPV Shim v{0} Update Available\nRun \"flatpak update\" to install it."
+            "JellyHome Player {0} Update Available\n"
+            "Run \"flatpak update\" to install it."
         )
         self.playerManager.show_text(text.format(self.new_version), 5000, 1)
 

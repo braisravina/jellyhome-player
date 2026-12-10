@@ -479,9 +479,11 @@ class RepositoryMoveTest(unittest.TestCase):
         self.assertIsNone(chk.new_version)
 
     def test_a_redirect_that_is_neither_latest_nor_a_tag_is_refused(self):
-        """The two shapes this understands are a move (`latest`) and an answer
-        (`tag/...`). Anything else is somewhere it does not know how to be."""
-        for rest in ("", "download/v3.1.0/x.exe", "expanded_assets/v3.1.0"):
+        """The shapes this understands are a move (`latest`), an answer
+        (`tag/...`) and the bare index, which means nothing is published yet
+        (tests/test_update_release_states.py). Anything else is somewhere it
+        does not know how to be."""
+        for rest in ("download/v3.1.0/x.exe", "expanded_assets/v3.1.0"):
             with self.subTest(rest=rest):
                 chk, _player, _chain = self._check({
                     release_url + "latest": _Redirect(release_url + rest),
