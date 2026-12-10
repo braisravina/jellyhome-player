@@ -2,7 +2,12 @@
 ; SEE THE DOCUMENTATION FOR DETAILS ON CREATING INNO SETUP SCRIPT FILES!
 
 #define MyAppName "JellyHome Player"
-#define MyAppVersion "3.3.0"
+; MyAppVersion (the version as written, e.g. 3.3.0 or 3.3.0rc1) and
+; MyAppNumericVersion (X.Y.Z.N, a pre-release N below its release's 999) come
+; from constants.CLIENT_VERSION: build-win.bat and build-win-arm64.bat write
+; this file with tools/version_forms.py just before running ISCC. Compiling
+; without it fails here, rather than shipping a stale or made-up version.
+#include ".\build\version.iss"
 ; Publisher is unknown until the fork has a code-signing identity; the upstream
 ; author is credited in LICENSE.md and the README, not claimed here.
 #define MyAppPublisher "JellyHome Player contributors"
@@ -17,6 +22,12 @@
 AppId={{7E3C5B3A-52D1-4C0E-9B1D-2A6F4D8E91C7}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+; The installer's own file version. Without these it is 0.0.0.0 whatever the
+; release; the text versions show the pre-release label the numbers cannot.
+VersionInfoVersion={#MyAppNumericVersion}
+VersionInfoProductVersion={#MyAppNumericVersion}
+VersionInfoTextVersion={#MyAppVersion}
+VersionInfoProductTextVersion={#MyAppVersion}
 ;AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}

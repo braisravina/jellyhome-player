@@ -40,7 +40,7 @@ means **the mouse cursor never hides again** for the rest of the session.
 
 - Run from source (no install): `./run.py`
 - Build: `./gen_pkg.sh` — downloads `default-shader-pack`, compiles `.po` → `.mo`,
-  checks the version matches across `constants.py`, the Inno Setup script and the
+  checks `CLIENT_VERSION` is a version every package can spell and matches the
   appdata XML, then runs `python3 -m build`.
   - `--skip-build` does prep only (translations + shader pack). Use on Windows, or
     when you only want `.mo` files.
@@ -110,18 +110,17 @@ it is not in git.
 
 ## Bumping the version
 
-`jellyfin_mpv_shim/constants.py:CLIENT_VERSION` is the single source of truth for the
-Python package — `pyproject.toml` reads it via `tool.setuptools.dynamic`. The other
-two are not derived and `gen_pkg.sh` warns loudly if they drift:
+`jellyfin_mpv_shim/constants.py:CLIENT_VERSION` is the single source of truth.
+`pyproject.toml` reads it via `tool.setuptools.dynamic`; the Debian, Windows and macOS
+builds get their own spelling of it from `tools/version_forms.py`. A bump edits two
+places:
 
-- `jellyfin_mpv_shim/constants.py` → `CLIENT_VERSION`
-- `JellyHome Player.iss` → `#define MyAppVersion`
+- `jellyfin_mpv_shim/constants.py` → `CLIENT_VERSION` (`X.Y.Z` or `X.Y.ZrcN`)
 - `jellyfin_mpv_shim/integration/io.github.braisravina.JellyHomePlayer.appdata.xml`
-  → first `<release version="...">`
+  → a new first `<release version="...">`, for a stable release only
 
-A version containing `pre` skips the appdata (it is Flathub's changelog and
-pre-releases are not published there) and normalizes to `rc` in the wheel. Both rules
-and their traps: `docs/packaging.md` §4.
+A pre-release skips the appdata (it is Flathub's changelog and pre-releases are not
+published there). The per-platform forms and their traps: `docs/packaging.md` §4.
 
 ## Architecture
 

@@ -23,13 +23,15 @@ then
 elif [[ "$1" == "deb" ]]
 then
     # linux/build-deb.sh already wrote the package; this only checks it is there, it never rebuilds it.
-    # linux/build-deb.sh builds amd64 only, and names the file with the Debian version ("pre" becomes "~pre").
+    # linux/build-deb.sh builds amd64 only, and names the file with the Debian version, which both scripts get from
+    # tools/version_forms.py ("3.3.0rc1" becomes "3.3.0~rc1").
     if [[ "$2" != "amd64" ]]
     then
         echo "artifacts.sh: unsupported deb architecture '$2' (only amd64 is built)" >&2
         exit 1
     fi
-    deb="publish/Linux/jellyhome-player_${version/pre/~pre}-1_${2}.deb"
+    debver=$(python3 -I tools/version_forms.py deb) || exit 1
+    deb="publish/Linux/jellyhome-player_${debver}-1_${2}.deb"
     for f in "$deb" "$deb.sha256"
     do
         if [[ ! -f "$f" ]]

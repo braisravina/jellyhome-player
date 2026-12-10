@@ -19,5 +19,8 @@ if not defined ISCC (
     exit /b 1
 )
 
+rem The installer's version, from constants.CLIENT_VERSION ("JellyHome Player.iss" includes it).
+python -I tools\version_forms.py --write-iss build\version.iss
+if %errorlevel% neq 0 exit /b %errorlevel%
 "%ISCC%" /DArm64 "JellyHome Player.iss"
 if %errorlevel% neq 0 exit /b %errorlevel%

@@ -29,6 +29,8 @@ class ArtifactsScriptTest(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="jh-artifacts-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
         shutil.copy(os.path.join(ROOT, "artifacts.sh"), self.tmp)
+        os.makedirs(os.path.join(self.tmp, "tools"))
+        shutil.copy(os.path.join(ROOT, "tools", "version_forms.py"), os.path.join(self.tmp, "tools"))
         self.write("jellyfin_mpv_shim/constants.py", 'CLIENT_VERSION = "%s"\n' % self.version)
 
     def write(self, rel, text="x"):
@@ -84,14 +86,25 @@ class ArtifactsScriptTest(unittest.TestCase):
     def test_deb_prerelease_uses_the_debian_tilde_name(self):
         self.write("jellyfin_mpv_shim/constants.py", 'CLIENT_VERSION = "3.3.0rc1"\n')
         self.assertNotEqual(self.run_script("deb", "amd64").returncode, 0)
+        # The name without the tilde (what the old "pre" -> "~pre" rule expected for rc1) is not accepted.
+        self.write("publish/Linux/jellyhome-player_3.3.0rc1-1_amd64.deb")
+        self.write("publish/Linux/jellyhome-player_3.3.0rc1-1_amd64.deb.sha256")
+        self.assertNotEqual(self.run_script("deb", "amd64").returncode, 0)
         self.write("publish/Linux/jellyhome-player_3.3.0~rc1-1_amd64.deb")
         self.write("publish/Linux/jellyhome-player_3.3.0~rc1-1_amd64.deb.sha256")
-        # The script's rule is "pre" -> "~pre" (as in linux/build-deb.sh), so "rc1" is left alone.
-        self.assertNotEqual(self.run_script("deb", "amd64").returncode, 0)
+        self.assertEqual(self.run_script("deb", "amd64").returncode, 0)
         self.write("jellyfin_mpv_shim/constants.py", 'CLIENT_VERSION = "3.3.0pre1"\n')
         self.write("publish/Linux/jellyhome-player_3.3.0~pre1-1_amd64.deb")
         self.write("publish/Linux/jellyhome-player_3.3.0~pre1-1_amd64.deb.sha256")
         self.assertEqual(self.run_script("deb", "amd64").returncode, 0)
+
+    def test_deb_version_the_helper_refuses_fails(self):
+        self.write("jellyfin_mpv_shim/constants.py", 'CLIENT_VERSION = "3.3.0-rc.1"\n')
+        self.write("publish/Linux/jellyhome-player_3.3.0-rc.1-1_amd64.deb")
+        self.write("publish/Linux/jellyhome-player_3.3.0-rc.1-1_amd64.deb.sha256")
+        r = self.run_script("deb", "amd64")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("version_forms.py: error", r.stderr)
 
     def test_deb_unsupported_architecture_fails_even_if_a_package_exists(self):
         self.deb()

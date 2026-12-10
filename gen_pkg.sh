@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # This script:
 # - Checks the current version
-# - Verifies all versions match and are newer
+# - Checks CLIENT_VERSION can be packaged and the appdata matches it
 # - Downloads/updates web client
 # - Downloads the pinned default-shader-pack (see tools/shader_pack.py)
 # - Generates locales
@@ -160,14 +160,15 @@ then
 fi
 
 # Verify versioning
-# Note: pyproject.toml derives the version dynamically from constants.py, so it
-# is not checked here. constants.py is the single source of truth for the
-# Python package; the Inno Setup and Flatpak appdata files must be kept in sync
-# manually.
+# constants.py is the single source of truth. pyproject.toml, the Inno Setup
+# installer, the macOS bundle and the Debian package all derive their version
+# from it through tools/version_forms.py, so the only thing to check is that it
+# is a version they can all spell; one that is not stops here, before any
+# platform build starts. The Flatpak appdata is a changelog, kept by hand, and
+# is checked below.
 current_version=$(get_resource_version braisravina/jellyhome-player)
 current_version=${current_version:1}
 constants_version=$(cat jellyfin_mpv_shim/constants.py | grep '^CLIENT_VERSION' | cut -d '"' -f 2)
-iss_version=$(grep '^#define MyAppVersion' "JellyHome Player.iss" | cut -d '"' -f 2)
 appdata_version=$(grep 'release version="' jellyfin_mpv_shim/integration/io.github.braisravina.JellyHomePlayer.appdata.xml | \
     head -n 1 | cut -d '"' -f 2)
 
@@ -177,18 +178,14 @@ then
     echo "If you are building a release, the publish will not succeed."
 fi
 
-if [[ "$constants_version" != "$iss_version" ]]
-then
-    echo "Error: The release does not have the same version numbers in all files!"
-    echo "Please correct this before releasing!"
-    echo "Constants: $constants_version, ISS: $iss_version"
-fi
+find_python || exit 1
+"$PYTHON" -I tools/version_forms.py check || exit 1
 
 # The appdata is Flathub's changelog, and pre-releases are not published there,
-# so it is expected to lag behind a "pre" version rather than match it. It is
+# so it is expected to lag behind a pre-release ("pre" or "rc") rather than match it. It is
 # still checked for a stable release, and a pre-release that *did* get an entry
 # is flagged, since that entry would ship to Flathub with the next stable build.
-if [[ "$constants_version" == *pre* ]]
+if [[ "$constants_version" == *pre* || "$constants_version" == *rc* ]]
 then
     if [[ "$appdata_version" == "$constants_version" ]]
     then

@@ -163,9 +163,12 @@ class MacOSBundleTest(unittest.TestCase):
         self.assertIn("NSHumanReadableCopyright", self.build)
 
     def test_the_plist_gets_the_version_and_the_real_minimum_system(self):
-        self.assertIn("grep '^CLIENT_VERSION' jellyfin_mpv_shim/constants.py", self.build)
-        for key in ("CFBundleShortVersionString", "CFBundleVersion"):
-            self.assertIn('plutil -replace %s -string "$version"' % key, self.build)
+        # Both versions come from the helper, which refuses a version it cannot spell, so the build stops first.
+        self.assertIn("short_version=$(python3 -I tools/version_forms.py mac-short) || exit 1", self.build)
+        self.assertIn("bundle_version=$(python3 -I tools/version_forms.py mac-bundle) || exit 1", self.build)
+        self.assertNotIn("CLIENT_VERSION' jellyfin_mpv_shim/constants.py", self.build)
+        self.assertIn('plutil -replace CFBundleShortVersionString -string "$short_version"', self.build)
+        self.assertIn('plutil -replace CFBundleVersion -string "$bundle_version"', self.build)
         self.assertIn('plutil -replace LSMinimumSystemVersion -string "$floor"', self.build)
         self.assertIn("plutil -replace LSUIElement -bool true", self.build)
 
@@ -288,7 +291,9 @@ class WindowsInstallerTest(unittest.TestCase):
 
     def test_the_installer_is_named_and_versioned_like_the_app(self):
         self.assertEqual(iss_define("MyAppName"), constants.USER_APP_NAME)
-        self.assertEqual(iss_define("MyAppVersion"), constants.CLIENT_VERSION)
+        # The version is not written in the script: the build generates it (tests/test_version_forms.py).
+        self.assertNotRegex(read(ISS), r'(?m)^#define MyApp(Numeric)?Version ')
+        self.assertIn('#include ".\\build\\version.iss"', read(ISS))
         setup = iss_sections()["Setup"]
         self.assertIn("AppName={#MyAppName}", setup)
         self.assertIn("AppVersion={#MyAppVersion}", setup)

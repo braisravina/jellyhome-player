@@ -4,7 +4,10 @@
 set -e
 
 app="JellyHome Player"
-version=$(grep '^CLIENT_VERSION' jellyfin_mpv_shim/constants.py | cut -d '"' -f 2)
+# Both from constants.CLIENT_VERSION (tools/version_forms.py): the short version is the three numbers Apple allows,
+# the bundle version one integer that keeps a pre-release below its release. Checked before anything is built.
+short_version=$(python3 -I tools/version_forms.py mac-short) || exit 1
+bundle_version=$(python3 -I tools/version_forms.py mac-bundle) || exit 1
 
 for input in macos/mpv.app/Contents/MacOS/mpv macos/libfribidi.0.dylib; do
     if [[ ! -e "$input" ]]; then
@@ -89,8 +92,8 @@ else
     echo "warning: actool could not compile macos/jellyfin.icon" >&2
 fi
 
-plutil -replace CFBundleShortVersionString -string "$version" "$plist"
-plutil -replace CFBundleVersion -string "$version" "$plist"
+plutil -replace CFBundleShortVersionString -string "$short_version" "$plist"
+plutil -replace CFBundleVersion -string "$bundle_version" "$plist"
 plutil -replace LSUIElement -bool true "$plist"
 plutil -replace CFBundleDisplayName -string "$app" "$plist"
 plutil -replace LSApplicationCategoryType -string public.app-category.video "$plist"

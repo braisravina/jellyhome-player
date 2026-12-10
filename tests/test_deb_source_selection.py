@@ -98,6 +98,7 @@ class DebSourceSelectionTest(unittest.TestCase):
             self.write(rel, text)
         os.makedirs(os.path.join(self.repo, "linux"), exist_ok=True)
         shutil.copy(os.path.join(ROOT, "linux", "build-deb.sh"), os.path.join(self.repo, "linux", "build-deb.sh"))
+        shutil.copy(os.path.join(ROOT, "tools", "version_forms.py"), os.path.join(self.repo, "tools"))
         self.git("init", "-q")
         self.git("add", "-A")
         self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "base")
@@ -227,7 +228,7 @@ class DebSourceSelectionTest(unittest.TestCase):
     def test_the_other_packaged_paths_are_checked_too(self):
         """The notices, the launcher, the lock file and the build helpers are read by the build as well."""
         for rel in ("THIRD_PARTY_NOTICES.md", "linux/jellyhome-player", "linux/requirements-linux-cp313-amd64.lock",
-                    "tools/collect_licenses.py"):
+                    "tools/collect_licenses.py", "tools/version_forms.py"):
             with self.subTest(rel=rel):
                 original = self.read(rel)
                 self.write(rel, original + "edited\n")
@@ -290,6 +291,24 @@ class DebSourceSelectionTest(unittest.TestCase):
         r = subprocess.run(["dpkg", "--compare-versions", "3.3.0-1~dirty", "lt", "3.3.0-1"], timeout=30)
         self.assertEqual(r.returncode, 0)
 
+    def test_a_prerelease_gets_the_tilde_version_and_sorts_below_its_release(self):
+        for version, debver in (("3.4.0rc1", "3.4.0~rc1-1"), ("3.4.0pre2", "3.4.0~pre2-1"), ("3.4.0", "3.4.0-1")):
+            with self.subTest(version=version):
+                self.write("jellyfin_mpv_shim/constants.py", 'CLIENT_VERSION = "%s"\n' % version)
+                self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-am", version)
+                shutil.rmtree(self.stage, True)
+                r = self.run_build()
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.stage_info()["debver"], debver)
+
+    def test_a_version_the_helper_refuses_stops_the_build(self):
+        self.write("jellyfin_mpv_shim/constants.py", 'CLIENT_VERSION = "3.4.0-rc.1"\n')
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-am", "semver")
+        r = self.run_build()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("version_forms.py: error", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.stage, "stage.txt")))
+
     def test_artifacts_sh_never_collects_a_dirty_build(self):
         """The release-artifact step looks for the release name only, so a developer package left in publish/
         cannot be uploaded in its place."""
@@ -339,7 +358,7 @@ class DebSourceSelectionStaticTest(unittest.TestCase):
         # Every top-level file the build copies out of the tree is under SOURCE_PATHS.
         paths = re.search(r"SOURCE_PATHS=\((.*?)\)", script, re.S).group(1)
         for needle in ("THIRD_PARTY_NOTICES.md", "linux", "tools/msgfmt.py", "tools/po_lint.py",
-                       "tools/gen_locale_index.py", "tools/collect_licenses.py"):
+                       "tools/gen_locale_index.py", "tools/collect_licenses.py", "tools/version_forms.py"):
             self.assertIn(needle, paths)
 
 

@@ -275,27 +275,66 @@ which *is* a manifest change and is not done here.
 
 ## 4. Version spelling
 
-`jellyfin_mpv_shim/constants.py:CLIENT_VERSION` is the single source of truth for the
-Python package; `pyproject.toml` reads it via `tool.setuptools.dynamic`. The Inno Setup
-and Flatpak appdata files are not derived and must be kept in sync by hand — see the
-checklist in `STARTHERE.md`. `gen_pkg.sh` warns loudly on drift.
+`jellyfin_mpv_shim/constants.py:CLIENT_VERSION` is the single source of truth.
+`pyproject.toml` reads it via `tool.setuptools.dynamic`; every other build asks
+`tools/version_forms.py` for its own spelling of it, so no build file holds a copy. Only
+the Flatpak appdata is kept by hand, because it is a changelog — see the checklist in
+`STARTHERE.md`.
+
+Accepted versions are `X.Y.Z`, `X.Y.ZrcN` and `X.Y.ZpreN` (N from 1 to 998; X, Y and Z
+at most 999). The helper refuses anything else, including SemVer's `1.0.0-rc.1`, and
+`gen_pkg.sh`, `linux/build-deb.sh`, `macos/build.sh` and the Windows scripts all stop on
+that refusal before building.
+
+| Where | Form | `3.3.0` | `3.3.0rc1` |
+|---|---|---|---|
+| App, `--version`, User-Agent, server header, artifact names, Inno `AppVersion` | `app` | `3.3.0` | `3.3.0rc1` |
+| Wheel / sdist (setuptools normalizes) | — | `3.3.0` | `3.3.0rc1` (`pre` becomes `rc`) |
+| Debian `Version:` (the build adds `-1`, or `-1~dirty`) | `deb` | `3.3.0` | `3.3.0~rc1` |
+| Windows installer file and product version | `windows` | `3.3.0.999` | `3.3.0.1` |
+| macOS `CFBundleShortVersionString` | `mac-short` | `3.3.0` | `3.3.0` |
+| macOS `CFBundleVersion` | `mac-bundle` | `3003000999` | `3003000001` |
+
+Why the numeric forms look like that: each platform must keep a pre-release *below* its
+own release, and none of them can say "rc".
+
+- **Debian** sorts `3.3.0rc1` *above* `3.3.0`; only the tilde makes it sort below. The
+  old rule turned `pre` into `~pre` and left `rc` alone, so an `rc` package would have
+  outranked its own release.
+- **Windows** version resources are four 16-bit numbers. The fourth is the build's
+  place in its release: pre-release N is N and the release is 999. Inno Setup would
+  otherwise stamp the installer `0.0.0.0`. The text versions (`AppVersion`, shown in
+  Apps & features, and the text version resources) keep the `rc` label. The
+  application `.exe` still has no version resource; that is a separate change.
+- **macOS** allows exactly three integers in `CFBundleShortVersionString` and at most
+  three in `CFBundleVersion`, so a pre-release shows as its release's number. The
+  build number then carries the order as one integer,
+  `((X × 1000 + Y) × 1000 + Z) × 1000 + N`. Finder and the About panel show the short
+  version.
+
+On Windows, `build-win.bat` and `build-win-arm64.bat` write `build\version.iss`
+(`MyAppVersion`, `MyAppNumericVersion`) with the helper just before ISCC, and
+`JellyHome Player.iss` includes it. Running ISCC by hand needs the same step first:
+
+```
+python -I tools\version_forms.py --write-iss build\version.iss
+```
 
 ### Pre-releases skip the appdata
 
-A version containing `pre` (`3.0.0pre10`) is **not published to Flathub**, and the
+A pre-release (`3.0.0pre10`, `3.4.0rc1`) is **not published to Flathub**, and the
 appdata is Flathub's changelog — so it is *expected* to sit at the last stable version,
 and `gen_pkg.sh` exempts it from the match check for those.
 
 It warns the other way instead: an appdata entry that names the current pre-release
-would ship to Flathub with the next stable build. Constants ↔ Inno Setup are still
-checked unconditionally.
+would ship to Flathub with the next stable build.
 
 ### `pre` normalizes to `rc`
 
 `pre` is a legal PEP 440 pre-release spelling (an alias for `rc`), so setuptools
 accepts `3.0.0pre10` and normalizes it — **the wheel and sdist come out as
 `3.0.0rc10`** while the tag, the Inno Setup installer and `artifacts.sh`'s filename
-keep the `pre` spelling.
+keep the `pre` spelling. Prefer `rc` for new pre-releases, so every name agrees.
 
 `version.py` parses both spellings, so the update check orders a pre-release correctly
 against stable tags rather than offering 2.10.0 as an "upgrade".

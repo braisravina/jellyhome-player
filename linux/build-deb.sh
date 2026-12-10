@@ -45,10 +45,11 @@ with_shaders=1
 [ "${1:-}" = "--no-shader-pack" ] && with_shaders=0
 
 #: Every path of the source tree this build reads: the application (APP_PATHS, which becomes the wheel), the notices,
-#: this directory (the launcher, the lock file and this script), and the four build helpers it runs.
+#: this directory (the launcher, the lock file and this script), and the five build helpers it runs.
 APP_PATHS=(jellyfin_mpv_shim pyproject.toml MANIFEST.in README.md LICENSE.md)
 SOURCE_PATHS=("${APP_PATHS[@]}" THIRD_PARTY_NOTICES.md linux
-              tools/msgfmt.py tools/po_lint.py tools/gen_locale_index.py tools/collect_licenses.py)
+              tools/msgfmt.py tools/po_lint.py tools/gen_locale_index.py tools/collect_licenses.py
+              tools/version_forms.py)
 
 echo "== 0/6 select the source"
 command -v git > /dev/null || { echo "error: git is required" >&2; exit 1; }
@@ -109,10 +110,11 @@ fi
 cd "$tree"
 here="$tree/linux"
 
-version="$(grep '^CLIENT_VERSION' jellyfin_mpv_shim/constants.py | cut -d '"' -f 2)"
-# Debian version: a pre-release sorts before the release ("3.3.0~pre1"); the revision is ours. A developer build of
-# a dirty tree is revision "1~dirty", which sorts BELOW the release, so it can never stand in for one.
-debver="$(printf '%s' "$version" | sed 's/pre/~pre/')-1"
+# Debian version, from tools/version_forms.py: a pre-release sorts before its release ("3.3.0~rc1", "3.3.0~pre1");
+# the revision is ours. A developer build of a dirty tree is revision "1~dirty", which sorts BELOW the release, so it
+# can never stand in for one. A CLIENT_VERSION the helper cannot map stops the build here.
+debver="$(python3 -I tools/version_forms.py deb)" || exit 1
+debver="${debver}-1"
 [ "$release" = 1 ] || debver="${debver}~dirty"
 appid="io.github.braisravina.JellyHomePlayer"
 arch="amd64"
